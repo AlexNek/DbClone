@@ -8,8 +8,8 @@ namespace DbClone.UI.Services.GraphLayout;
 /// weighted cost: a layout with one failure is invalid however short it is.
 /// <para>
 /// A chord — a relation drawn as the one straight segment between its two ports — is held to less than that:
-/// its ends must sit on the borders of the cards it joins and it must stay finite. It may leave a border at any
-/// angle, run beside or across another chord, and run behind a card it does not join: the cards are painted
+/// its ends must sit on the borders of the cards it joins, it must leave each border at more than the border angle
+/// (a line hugging its own card's edge is invalid), and it must stay finite. It may run beside or across another chord, and run behind a card it does not join: the cards are painted
 /// over the ink, so a straight segment is hidden for a moment behind a table rather than forcing the whole
 /// picture to grow to clear it — which is what keeps a dense catalog compact. Every meeting between chords is
 /// still counted as a crossing, so the score can prefer the arrangement that crosses least. A curve keeps every
@@ -67,6 +67,7 @@ internal sealed class GraphLayoutValidator
             if (flat.IsChord)
             {
                 CheckEnds(flat, nodes[own.ChildNode], nodes[own.ParentNode], failures);
+                CheckApproach(route, flat, nodes[own.ChildNode], nodes[own.ParentNode], failures);
                 CheckCards(flat, nodes, own, cards, failures, chord: true);
             }
             else
@@ -171,6 +172,7 @@ internal sealed class GraphLayoutValidator
         else
         {
             CheckEnds(flat, nodes[own.ChildNode], nodes[own.ParentNode], failures);
+            CheckApproach(route, flat, nodes[own.ChildNode], nodes[own.ParentNode], failures);
             CheckCards(flat, nodes, own, cards ?? new GraphCardIndex(nodes, GraphGeometryContract.CardCenterlineClearance), failures, chord: true);
         }
 
