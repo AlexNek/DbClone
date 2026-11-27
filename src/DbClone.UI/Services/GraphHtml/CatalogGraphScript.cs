@@ -387,6 +387,39 @@ internal static class CatalogGraphScript
     return Math.round(value * 10) / 10;
   }
 
+  // Two constraints can join the same pair of tables, and the routing draws them side by side. An
+  // arrow drawn again from box to box keeps that fact: each arrow of a pair keeps its own lane, a fixed
+  // distance from its neighbours, so the pair never collapses into one line.
+  var laneGap = 18;
+  var lanesOfPair = new Map();
+  data.edges.forEach(function (edge, edgeIndex) {
+    if (edge.c === edge.p) return;
+    var key = Math.min(edge.c, edge.p) + "|" + Math.max(edge.c, edge.p);
+    if (!lanesOfPair.has(key)) lanesOfPair.set(key, []);
+    lanesOfPair.get(key).push(edgeIndex);
+  });
+
+  // How far an arrow stands from the straight line between its two cards: zero for an arrow that is
+  // alone between its tables, and symmetric around zero for the arrows of a pair.
+  function laneOffset(edgeIndex) {
+    var edge = data.edges[edgeIndex];
+    var lanes = lanesOfPair.get(Math.min(edge.c, edge.p) + "|" + Math.max(edge.c, edge.p));
+    if (!lanes || lanes.length < 2) return 0;
+    return (lanes.indexOf(edgeIndex) - (lanes.length - 1) / 2) * laneGap;
+  }
+
+  // Where a line that runs parallel to the straight line between two cards, the given distance to its
+  // side, leaves a card: on the card's own border, not on a border the straight line would have met.
+  function laneBorderPoint(box, normal, distance, along) {
+    var startX = normal.x * distance;
+    var startY = normal.y * distance;
+    var reach = Infinity;
+    if (along.x !== 0) reach = Math.min(reach, ((along.x > 0 ? 1 : -1) * (box.right - box.left) / 2 - startX) / along.x);
+    if (along.y !== 0) reach = Math.min(reach, ((along.y > 0 ? 1 : -1) * (box.bottom - box.top) / 2 - startY) / along.y);
+    reach = Math.max(0, reach);
+    return { x: box.cx + startX + along.x * reach, y: box.cy + startY + along.y * reach };
+  }
+
   // A card the reader carries is drawn where they put it, and the arrows that join it are drawn again
   // from box to box: a route that was turned in a corridor of the layout means nothing once the card
   // it was turned for has moved, so the arrow states the same fact the shortest way — this table, that
@@ -400,6 +433,17 @@ internal static class CatalogGraphScript
       if (!from || !to) return;
       var start = borderPoint(from, to);
       var end = borderPoint(to, from);
+      var lane = laneOffset(edgeIndex);
+      if (lane !== 0 && (from.cx !== to.cx || from.cy !== to.cy)) {
+        var length = Math.sqrt(Math.pow(to.cx - from.cx, 2) + Math.pow(to.cy - from.cy, 2));
+        var low = edge.c < edge.p ? from : to;
+        var high = edge.c < edge.p ? to : from;
+        var lowLength = Math.sqrt(Math.pow(high.cx - low.cx, 2) + Math.pow(high.cy - low.cy, 2));
+        var normal = { x: -(high.cy - low.cy) / lowLength, y: (high.cx - low.cx) / lowLength };
+        var along = { x: (to.cx - from.cx) / length, y: (to.cy - from.cy) / length };
+        start = laneBorderPoint(from, normal, lane, along);
+        end = laneBorderPoint(to, normal, lane, { x: -along.x, y: -along.y });
+      }
       setEdge(edgeIndex,
         "M " + drawable(start.x) + " " + drawable(start.y) + " L " + drawable(end.x) + " " + drawable(end.y),
         (start.x + end.x) / 2, (start.y + end.y) / 2);

@@ -243,6 +243,19 @@ public sealed class CatalogGraphHtmlRendererTests
     }
 
     [Fact]
+    public void Arrows_between_one_pair_of_tables_keep_their_own_lanes_when_a_table_is_carried()
+    {
+        // Two constraints can join the same pair of tables. Drawing both again from box to box along
+        // one straight line would lay them on top of each other and read as a single relation.
+        var rendered = Render(Chain(12));
+
+        rendered.Document.Should().Contain("var lanesOfPair = new Map();")
+            .And.Contain("function laneOffset(edgeIndex)")
+            .And.Contain("function laneBorderPoint(box, normal, distance, along)")
+            .And.Contain("var lane = laneOffset(edgeIndex);");
+    }
+
+    [Fact]
     public void A_click_on_the_empty_canvas_leaves_no_selection()
     {
         // A selection has to be as easy to put down as it is to take up: pointing at nothing is the
