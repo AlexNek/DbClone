@@ -7,6 +7,7 @@ namespace CanonicalModel.Interchange;
 /// <param name="Severity">Issue severity.</param>
 /// <param name="Message">Human-readable description.</param>
 /// <param name="TargetRef">Optional reference of the affected object.</param>
+/// <param name="Details">Optional additional detail about the issue.</param>
 public sealed record InterchangeIssue(
     string Code,
     EIssueSeverity Severity,

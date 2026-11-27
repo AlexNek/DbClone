@@ -80,7 +80,7 @@ public class CreateTriggersStageTests
         // Arrange
         _executor
             .ExecuteNonQueryAsync(
-                Arg.Is<string>(sql => sql.Contains("broken_trigger", StringComparison.Ordinal)),
+                Arg.Is<string>(sql => sql != null && sql.Contains("broken_trigger", StringComparison.Ordinal)),
                 Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("function audit_fn() does not exist"));
         var context = CreateContext(

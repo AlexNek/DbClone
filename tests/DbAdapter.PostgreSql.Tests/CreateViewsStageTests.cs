@@ -80,7 +80,7 @@ public class CreateViewsStageTests
         // Arrange
         _executor
             .ExecuteNonQueryAsync(
-                Arg.Is<string>(sql => sql.Contains("broken_view", StringComparison.Ordinal)),
+                Arg.Is<string>(sql => sql != null && sql.Contains("broken_view", StringComparison.Ordinal)),
                 Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("missing relation"));
         var context = CreateContext(
@@ -121,7 +121,7 @@ public class CreateViewsStageTests
         // Arrange
         _executor
             .ExecuteNonQueryAsync(
-                Arg.Is<string>(sql => sql.Contains("broken_mv", StringComparison.Ordinal)),
+                Arg.Is<string>(sql => sql != null && sql.Contains("broken_mv", StringComparison.Ordinal)),
                 Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("missing relation"));
         var context = CreateContext([], [MakeMaterializedView("public", "broken_mv")]);
