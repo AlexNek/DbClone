@@ -24,19 +24,19 @@ public sealed class GraphNonOrthogonalRouterTests
     }
 
     [Fact]
-    public void A_card_between_two_tables_costs_their_relation_nothing()
+    public void A_card_between_two_tables_blocks_their_relation_and_is_named()
     {
-        // The card is painted over the ink, so the relation passes behind it: one straight chord, never a bow
-        // round the card and never a failure.
+        // The card is painted over the ink, so a relation behind it would be one the reader cannot see. The
+        // router never bends the chord round the card; it reports the card, and the placement has to clear it.
         var cards = new[] { Card(0, 0, 0), Card(1, 600, 0), Card(2, 250, 0) };
 
         var result = Route(cards, [(0, 1)]);
 
-        result.IsComplete.Should().BeTrue();
-        var route = result.Routes[0]!;
-        route.Geometry.Should().Be(EEdgeGeometry.Straight);
-        route.Points.Should().HaveCount(2);
-        AssertValid(cards, [(0, 1)], result);
+        result.IsComplete.Should().BeFalse();
+        result.Routes[0].Should().BeNull();
+        var failure = result.Failures.Should().ContainSingle().Subject;
+        failure.Kind.Should().Be(ERouteFailureKind.CardCollision);
+        failure.BlockingCards.Should().Equal(2);
     }
 
     [Fact]

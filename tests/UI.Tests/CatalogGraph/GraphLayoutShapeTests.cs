@@ -17,7 +17,7 @@ public sealed class GraphLayoutShapeTests
 
     [Theory]
     [MemberData(nameof(Seeds))]
-    public void A_generated_catalog_is_placed_without_stacked_cards_and_routes_nearly_every_relation(int seed)
+    public void A_generated_catalog_is_placed_without_stacked_cards_and_repaired_into_a_complete_picture(int seed)
     {
         var profile = GraphQualityFixtures.Profile(Shapes.Nodes, Shapes.Edges(seed));
 
@@ -29,9 +29,14 @@ public sealed class GraphLayoutShapeTests
         var ports = GraphPortAssigner.Assign(layout.Nodes, profile.Edges);
         ports.IsComplete.Should().BeTrue();
 
-        var routing = new GraphNonOrthogonalRouter().Route(layout.Nodes, profile, ports, default, new GraphEvaluationBudget(20_000));
+        // A raw seed may still have tables standing on some of its straight relations; clearing them is the
+        // repair's work. What the seed owes is a start the repair finishes inside the selector's own allowance
+        // for one seed (2000 + 300 per relation), with no relation left behind a card.
+        var repaired = new GraphLayoutRepair().Repair(
+            GraphRadialSeed.Place(profile), profile, new GraphEvaluationBudget(2000 + (300 * profile.Edges.Count)), hunt: false);
 
-        routing.Failures.Should().HaveCountLessThanOrEqualTo(profile.Edges.Count / 10, "a seed routes nearly every relation; the rest is the repair's work");
+        repaired.IsSuccess.Should().BeTrue(string.Join(", ", repaired.Failures.Select(failure => $"{failure.EdgeIndex}:{failure.Kind}")));
+        GraphLayoutScore.MeasureHiddenRelations(profile, repaired.Candidate!.Layout.Nodes, repaired.Candidate.Routes).Should().Be(0);
     }
 
     [Theory]

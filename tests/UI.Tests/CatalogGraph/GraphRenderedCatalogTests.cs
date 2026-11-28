@@ -28,10 +28,10 @@ public sealed class GraphRenderedCatalogTests(ITestOutputHelper output)
         document.PaintedRelations.Should().Be(96);
         document.HasAway.Should().BeFalse();
         result.IsRough.Should().BeFalse("a picture the search proved is the one asked for");
-        // The picture's own contract: the bounds file states it and the rendered legend tells the reader ("the cards
-        // are painted over the arrows, so a relation passing one runs behind it"). Every relation but a
-        // self-reference is a straight chord between its two ports and may pass behind a card; only a curve is held
-        // out of every card it does not join. That is the rule asserted here; the chord count stays on the line above.
+        // The picture's own contract, as the rendered legend tells the reader ("no relation runs behind a table it
+        // does not join"): a straight chord and a curve alike are held out of every card they do not join.
+        document.HiddenRelations.Should().Be(0, "no relation may run behind a card it does not join");
+        document.HiddenChords.Should().Be(0, "a straight relation may never run behind a card it does not join");
         document.HiddenCurves.Should().Be(0, "a curve may never run behind a card it does not join");
         document.FanHiddenCurves.Should().Be(0, "no curve meeting the busiest table is covered");
         document.MergedPortMarks.Should().Be(0, "arrows never fuse");
@@ -41,6 +41,46 @@ public sealed class GraphRenderedCatalogTests(ITestOutputHelper output)
         // them, so it is recorded and bounded rather than silently accepted (refactors/19).
         document.LabelOverprints.Should().BeLessThanOrEqualTo(1, "a revealed constraint is never printed over another");
         document.Crossings.Should().BeLessThanOrEqualTo(150);
+    }
+
+    [Fact]
+    public void A_catalog_whose_picture_hid_eleven_relations_behind_cards_is_drawn_with_none_hidden()
+    {
+        // The reader's report, in its shape: twenty-eight tables and twenty-eight relations whose picture ran
+        // eleven straight relations behind tables they do not join, where moving a table aside would have shown
+        // every one. The names are placeholders of the same lengths, so every card keeps the width it had.
+        int[] nameLengths = [21, 20, 30, 25, 19, 25, 8, 8, 13, 12, 9, 13, 18, 8, 7, 12, 15, 12, 22, 12, 16, 15, 8, 18, 15, 17, 14, 9];
+        (int Child, int Parent)[] edges =
+        [
+            (1, 4), (1, 13), (1, 15), (2, 7), (4, 19), (5, 7), (8, 9), (9, 27), (12, 27), (13, 12), (13, 19), (14, 22),
+            (15, 14), (15, 19), (16, 17), (16, 19), (17, 13), (17, 15), (17, 19), (19, 12), (19, 14), (19, 27), (20, 19),
+            (23, 22), (24, 24), (25, 19), (26, 7), (26, 27),
+        ];
+        var fixture = CatalogGraphFixture.Create().WithoutData();
+        var ids = new string[nameLengths.Length];
+        for (var node = 0; node < nameLengths.Length; node++)
+        {
+            var name = $"t{node:00}_".PadRight(nameLengths[node], 'x');
+            ids[node] = CatalogGraphFixture.TableId("test_schema", name);
+            fixture.Table("test_schema", name);
+        }
+
+        for (var edge = 0; edge < edges.Length; edge++)
+        {
+            fixture.Edge(ids[edges[edge].Child], ids[edges[edge].Parent], $"test_fk{edge:00}", ["test_parent_id"]);
+        }
+
+        var builder = new RelationshipDocumentBuilder(new CatalogGraphAnalyzer(), new GraphLayoutEngine(), new CatalogGraphHtmlRenderer());
+        var result = builder.Build(fixture.Build());
+
+        result.IsSuccess.Should().BeTrue();
+        var document = GraphRenderedDocument.Parse(result.Document!.Html);
+        output.WriteLine($"degraded={result.IsDegraded} rough={result.IsRough} seeds={result.Facts?.Seeds}");
+        output.WriteLine(document.Line());
+        result.IsRough.Should().BeFalse("a catalog of this size gets a proven picture, not the plain arrangement");
+        document.PaintedCards.Should().Be(28);
+        document.PaintedRelations.Should().Be(28);
+        document.HiddenRelations.Should().Be(0, "no relation may run behind a table it does not join: " + string.Join(", ", document.HiddenRelationNames));
     }
 
     [Fact]

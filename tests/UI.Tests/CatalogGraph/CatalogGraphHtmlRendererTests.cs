@@ -855,7 +855,7 @@ public sealed class CatalogGraphHtmlRendererTests
         rendered.Document.Should().NotContain("<b>curve</b>", "nothing in the picture goes round a card");
         rendered.Document.Should().Contain("<b>loop</b> the table points at itself — the one curve the picture draws");
         rendered.Document.Should().Contain(
-            "<b>card</b> one table: its name and row count; the cards are painted over the arrows, so a relation passing one runs behind it");
+            "<b>card</b> one table: its name and row count; no relation runs behind a table it does not join");
         rendered.Document.Should().Contain("<b>collapsed</b> a cyclic group as one box; select to expand");
         rendered.Document.Should().NotContain("many rows to one row", "the abstract cardinality never said which end it was drawn from");
 

@@ -117,7 +117,10 @@ public sealed class GraphClusterPlacementOptimizerTests
                     edges.Add((group * 6 + first, group * 6 + second));
         edges.Add((0, 6));
         var profile = GraphLayoutProfile.Create(Enumerable.Repeat(140d, 12).ToArray(), edges);
-        var budget = new GraphEvaluationBudget(1000);
+
+        // The selector's own repair allowance for one seed (2000 + 300 per relation): two dense groups need their
+        // chords cleared of every card they do not join, which takes more than a token budget.
+        var budget = new GraphEvaluationBudget(2000 + (300 * edges.Count));
         var draft = GraphClusteredSeed.Place(profile, default, budget, null)!;
         var repair = new GraphLayoutRepair();
         var before = repair.Repair(draft, profile, budget, hunt: false).Candidate!;

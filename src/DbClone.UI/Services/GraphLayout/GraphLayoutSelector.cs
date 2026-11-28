@@ -59,6 +59,13 @@ internal sealed class GraphLayoutSelector
     private static readonly TimeSpan MaximumBeautifyTime = TimeSpan.FromSeconds(6);
 
     /// <summary>
+    /// The most clock the relocation pass may take from one component's request. Each trial is a whole route
+    /// pass, and a table is tried at dozens of places, so the pass is the costliest refinement; it runs last,
+    /// on the chosen picture, and like the beauty pass takes at most half of what is left.
+    /// </summary>
+    private static readonly TimeSpan MaximumRelocateTime = TimeSpan.FromSeconds(6);
+
+    /// <summary>
     /// How many candidate routes the cheap path's repair of one seed may check, however many relations it holds.
     /// The watchdog has already spent the search's time when this path is reached, so the repair is capped by an
     /// operation count instead of by the clock that put it here.
@@ -75,6 +82,7 @@ internal sealed class GraphLayoutSelector
     /// </summary>
     private readonly GraphLayoutRepair _cheap = new(GraphSearchBudget.MaximumCheapRepairRounds);
     private readonly GraphCrossingRemoval _removal = new();
+    private readonly GraphCardRelocation _relocation = new();
 
     /// <summary>Chooses the best valid layout.</summary>
     /// <param name="profile">The graph facts.</param>
@@ -121,6 +129,14 @@ internal sealed class GraphLayoutSelector
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         watchdog.CancelAfter(limit);
 
+        // The cheap path's own deadline starts the moment the watchdog's work ends and ends the cheap path's
+        // repairs. Their operation caps bound one seed, not the request, so without a clock of their own a
+        // catalog whose every seed has relations to clear would spend the caps on every seed in turn. When it
+        // fires, the component keeps what it already had, and a component left without a layout ends the
+        // request on the plain arrangement.
+        using var cheapDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var cheapStarted = false;
+
         try
         {
             for (var component = 0; component < profile.ComponentNodes.Count; component++)
@@ -134,18 +150,25 @@ internal sealed class GraphLayoutSelector
                 var sub = profile.Subgraph(component);
                 var progress = new GraphComponentProgress();
                 GraphLayoutCandidate? best;
-                try
+                if (degraded)
                 {
-                    best = SolveComponent(sub, component, budget, reports, progress, degraded ? cancellation : watchdog.Token, !degraded, Left(watch, limit), clustering);
+                    best = SolveCheaply(sub, component, progress);
                 }
-                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                else
                 {
-                    // The limit fired inside this component's search: it resumes on the cheap path with the seeds
-                    // it generated, the probes it paid for and the best layout it already had, so the picture
-                    // keeps every table instead of losing the component it was working on.
-                    degraded = true;
-                    reports.RemoveAll(report => report.Component == component);
-                    best = SolveComponent(sub, component, budget, reports, progress, cancellation, refine: false, TimeSpan.Zero, clustering);
+                    try
+                    {
+                        best = SolveComponent(sub, component, budget, reports, progress, watchdog.Token, true, Left(watch, limit), clustering);
+                    }
+                    catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                    {
+                        // The limit fired inside this component's search: it resumes on the cheap path with the seeds
+                        // it generated, the probes it paid for and the best layout it already had, so the picture
+                        // keeps every table instead of losing the component it was working on.
+                        degraded = true;
+                        reports.RemoveAll(report => report.Component == component);
+                        best = SolveCheaply(sub, component, progress);
+                    }
                 }
 
                 sliced |= progress.WasSliceCut;
@@ -203,6 +226,26 @@ internal sealed class GraphLayoutSelector
         }
 
         return new GraphSelectionOutcome(assembled, reports, budget.Used, false, degraded, WasTimeSliced: sliced);
+
+        // The cheap path under its own deadline. The caller's cancellation still ends the request; the deadline
+        // only ends the cheap repairs, and the component keeps the complete layout it already had, if any.
+        GraphLayoutCandidate? SolveCheaply(GraphSubgraph sub, int component, GraphComponentProgress progress)
+        {
+            if (!cheapStarted)
+            {
+                cheapStarted = true;
+                cheapDeadline.CancelAfter(GraphSearchBudget.MaximumCheapPathTime);
+            }
+
+            try
+            {
+                return SolveComponent(sub, component, budget, reports, progress, cancellation, refine: false, TimeSpan.Zero, clustering, cheapDeadline.Token);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                return progress.Best;
+            }
+        }
     }
 
     private GraphLayoutCandidate? SolveComponent(
@@ -214,9 +257,11 @@ internal sealed class GraphLayoutSelector
         CancellationToken cancellation,
         bool refine,
         TimeSpan left,
-        bool clustering)
+        bool clustering,
+        CancellationToken repairDeadline = default)
     {
         var profile = sub.Profile;
+        var clock = Stopwatch.StartNew();
 
         if (progress.Seeds.Count == 0)
         {
@@ -267,8 +312,8 @@ internal sealed class GraphLayoutSelector
 
         // Phase two repairs the seeds that came nearest first: the probes are the order, because the shape that
         // kept most of its relations is the one worth the repair. The refining search spends the full repair, and
-        // only on the two nearest, and nothing at all when a seed is complete already. The cheap path has no clock
-        // left and a short repair, but it asks the same question in the same order and answers as soon as one seed
+        // only on the two nearest, and nothing at all when a seed is complete already. The cheap path has only its
+        // own short deadline (GraphSearchBudget.MaximumCheapPathTime) and a short repair, but it asks the same question in the same order and answers as soon as one seed
         // yields a picture: a pass that gave up on the first seed in draft order lost the picture that the seed
         // beside it could have drawn. Both stop at the first seed they complete — the reader gets one arrangement,
         // and the clock it takes to prove a second one is the clock that was missing when the last repair failed.
@@ -296,12 +341,15 @@ internal sealed class GraphLayoutSelector
                 var repairBudget = Child(
                     budget,
                     refine ? SeedBaseBudget + (SeedBudgetPerEdge * profile.Edges.Count) : MaximumCheapEvaluations);
-                outcome = (refine ? _repair : _cheap).Repair(seeds[ordinal], profile, repairBudget, cancellation, hunt: false);
+                // The repair is the one stage whose cost grows with every relation a seed has to clear, so it is
+                // the stage the cheap path's own deadline ends; seeding and probing keep their operation caps.
+                using var repairToken = CancellationTokenSource.CreateLinkedTokenSource(cancellation, repairDeadline);
+                outcome = (refine ? _repair : _cheap).Repair(seeds[ordinal], profile, repairBudget, repairToken.Token, hunt: false);
                 budget.Add(repairBudget.Used);
                 spent += repairBudget.Used;
                 if (outcome.WasCancelled)
                 {
-                    throw new OperationCanceledException(cancellation);
+                    throw new OperationCanceledException(repairToken.Token);
                 }
             }
 
@@ -394,11 +442,37 @@ internal sealed class GraphLayoutSelector
             }
         }
 
+        // The nudges above move a table by a step at most, so a table standing on the wrong side of its hub keeps
+        // every crossing it causes. The relocation pass carries single tables across the picture, the way a
+        // reader drags a card, and keeps only a complete valid layout with fewer crossings.
+        if (refine && best is not null && best.CrossingCount > 0)
+        {
+            var relocateBudget = Child(budget, 4 * (RefineBaseBudget + (RefineBudgetPerEdge * profile.Edges.Count)));
+            using var slice = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            slice.CancelAfter(RelocateSlice(Left()));
+            try
+            {
+                RememberBeauty(_relocation.Relocate(best, profile, relocateBudget, slice.Token, RememberBeauty));
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                // A later interrupted trial cannot discard a complete improvement already reported.
+                progress.WasSliceCut = true;
+            }
+            finally
+            {
+                budget.Add(relocateBudget.Used);
+            }
+        }
+
         if (bestOrdinal >= 0 && progress.BestScore is { } finalScore)
             for (var index = 0; index < reports.Count; index++)
                 if (reports[index].Component == component && reports[index].Won)
                     reports[index] = reports[index] with { Score = finalScore };
         return best;
+
+        // What the watchdog still allows this component now, not when its search began.
+        TimeSpan Left() => clock.Elapsed >= left ? TimeSpan.Zero : left - clock.Elapsed;
 
         void RememberBeauty(GraphLayoutCandidate candidate)
         {
@@ -452,6 +526,12 @@ internal sealed class GraphLayoutSelector
         left <= TimeSpan.Zero ? TimeSpan.Zero
             : left / 2 <= MaximumBeautifyTime ? left / 2
             : MaximumBeautifyTime;
+
+    /// <summary>The relocation pass's share of the time left: half of it, never larger than <see cref="MaximumRelocateTime"/>.</summary>
+    private static TimeSpan RelocateSlice(TimeSpan left) =>
+        left <= TimeSpan.Zero ? TimeSpan.Zero
+            : left / 2 <= MaximumRelocateTime ? left / 2
+            : MaximumRelocateTime;
 
     /// <summary>A failure expressed in the whole graph's node and edge indexes.</summary>
     private static RouteFailure Global(RouteFailure failure, GraphSubgraph sub) =>

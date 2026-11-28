@@ -64,7 +64,7 @@ internal static class GraphClusteredSeed
     }
 
     /// <summary>Produces the ranked placement for one component as a local layout.</summary>
-    private static GraphLocalLayout RankedLocal(GraphLayoutProfile profile, int component)
+    internal static GraphLocalLayout RankedLocal(GraphLayoutProfile profile, int component)
     {
         var subgraph = profile.Subgraph(component);
         var draft = GraphRankedSeed.Place(subgraph.Profile);

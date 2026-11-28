@@ -9,11 +9,11 @@ namespace DbClone.UI.Services.GraphLayout;
 /// <para>
 /// A chord — a relation drawn as the one straight segment between its two ports — is held to less than that:
 /// its ends must sit on the borders of the cards it joins, it must leave each border at more than the border angle
-/// (a line hugging its own card's edge is invalid), and it must stay finite. It may run beside or across another chord, and run behind a card it does not join: the cards are painted
-/// over the ink, so a straight segment is hidden for a moment behind a table rather than forcing the whole
-/// picture to grow to clear it — which is what keeps a dense catalog compact. Every meeting between chords is
-/// still counted as a crossing, so the score can prefer the arrangement that crosses least. A curve keeps every
-/// rule, because nothing hides it where it wanders.
+/// (a line hugging its own card's edge is invalid), it must stay finite, and it must keep the same clearance from
+/// every card it does not join that a curve keeps: the cards are painted over the ink, so a chord behind a third
+/// card is a relation the reader cannot see. The placement clears such a card instead. A chord may run beside or
+/// across another chord; every meeting between chords is still counted as a crossing, so the score can prefer
+/// the arrangement that crosses least. A curve keeps every rule.
 /// </para>
 /// </summary>
 internal sealed class GraphLayoutValidator
@@ -42,10 +42,15 @@ internal sealed class GraphLayoutValidator
     /// <param name="routes">The routes, one per relation.</param>
     /// <param name="ends">The two cards each relation joins, indexed by relation index.</param>
     /// <returns>The failures and the crossings, in a stable order.</returns>
+    /// <param name="cancellation">
+    /// Checked between routes: on a catalog-sized picture one validation is long enough that a search's own
+    /// deadline must be able to end it.
+    /// </param>
     public GraphLayoutValidity Validate(
         IReadOnlyList<NodePlacement> nodes,
         IReadOnlyList<EdgeRoute> routes,
-        IReadOnlyList<GraphEdgeEndpoints> ends)
+        IReadOnlyList<GraphEdgeEndpoints> ends,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(nodes);
         ArgumentNullException.ThrowIfNull(routes);
@@ -57,6 +62,7 @@ internal sealed class GraphLayoutValidator
 
         foreach (var route in routes)
         {
+            cancellation.ThrowIfCancellationRequested();
             var flat = Prepare(route, failures);
             if (flat is null)
             {
@@ -81,7 +87,7 @@ internal sealed class GraphLayoutValidator
         }
 
         var crossings = new List<GraphCrossing>();
-        CheckPairs(flats, failures, crossings);
+        CheckPairs(flats, failures, crossings, cancellation);
 
         return new GraphLayoutValidity(
             failures.OrderBy(failure => failure.EdgeIndex).ThenBy(failure => failure.Kind).ToArray(),
@@ -286,11 +292,11 @@ internal sealed class GraphLayoutValidator
     }
 
     /// <summary>
-    /// No curve segment may enter a card: a card the relation does not join is grown by the card clearance, and
+    /// No route segment may enter a card: a card the relation does not join is grown by the card clearance, and
     /// a card it does join is shrunk instead, because the port is on its border and the stroke has to start
     /// there — a route that runs over its own card enters deeper than that and is a collision like any other.
-    /// A chord keeps none of that: its ends are checked to sit on the borders elsewhere, and the cards are
-    /// painted over the ink, so a chord may run behind a card it does not join rather than bend the picture.
+    /// A chord skips only its own two cards, whose borders its ends are checked against elsewhere; it keeps
+    /// clear of every other card, because a chord behind a card is a relation the reader cannot see.
     /// Each stretch asks the card index for the cards its own box can reach, so a long route across a large
     /// picture costs the cards beside it instead of every card drawn.
     /// </summary>
@@ -323,11 +329,11 @@ internal sealed class GraphLayoutValidator
                 }
 
                 var isOwn = card.NodeIndex == own.ChildNode || card.NodeIndex == own.ParentNode;
-                if (chord)
+                if (isOwn && chord)
                 {
-                    // A chord is the straight segment between its own two ports; only a curve, which nothing
-                    // hides, must keep every card clear. Letting a chord run behind a third card is what keeps
-                    // a blocked relation a compact chord instead of dodging or growing the whole picture.
+                    // A chord starts and ends on its own two cards' borders, which the port checks hold. Every
+                    // other card is painted over the ink, so the chord keeps the same clearance from it that a
+                    // curve keeps: a relation behind a card it does not join is one the reader cannot see.
                     continue;
                 }
 
@@ -391,11 +397,12 @@ internal sealed class GraphLayoutValidator
     /// Checks every pair of routes: each route is asked of the index of the routes before it, so only the
     /// pairs whose boxes meet are classified instead of every pair drawn.
     /// </summary>
-    private static void CheckPairs(List<GraphFlatRoute> flats, List<RouteFailure> failures, List<GraphCrossing> crossings)
+    private static void CheckPairs(List<GraphFlatRoute> flats, List<RouteFailure> failures, List<GraphCrossing> crossings, CancellationToken cancellation)
     {
         var index = new GraphRouteIndex();
         foreach (var flat in flats.OrderBy(flat => flat.EdgeIndex))
         {
+            cancellation.ThrowIfCancellationRequested();
             foreach (var other in index.Near(flat, GraphGeometryContract.MinimumCenterlineDistance))
             {
                 CheckPair(other, flat, failures, crossings);
@@ -410,9 +417,8 @@ internal sealed class GraphLayoutValidator
     {
         var found = Crossings(low, high);
 
-        // A pair with a chord in it is compared by its crossings alone: the cards are painted over the chord,
-        // so a chord behind a card, beside another chord, beside a self-reference's arc or at an angle to a
-        // border is not a defect.
+        // A pair with a chord in it is compared by its crossings alone: a chord beside another chord or beside
+        // a self-reference's arc is not a defect. Its clearance from the cards is checked by CheckCards.
         if (low.IsChord || high.IsChord)
         {
             foreach (var crossing in found)

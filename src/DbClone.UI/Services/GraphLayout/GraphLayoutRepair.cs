@@ -493,7 +493,7 @@ internal sealed class GraphLayoutRepair
                 hunt);
         var routing = first.IsComplete ? first : _resolver.Resolve(layout.Nodes, profile, ports, first, budget, cancellation);
         var accepted = routing.Routes.Where(route => route is not null).Select(route => route!).ToArray();
-        var validity = _validator.Validate(layout.Nodes, accepted, profile.Edges.Select(edge => new GraphEdgeEndpoints(edge.Child, edge.Parent)).ToArray());
+        var validity = _validator.Validate(layout.Nodes, accepted, profile.Edges.Select(edge => new GraphEdgeEndpoints(edge.Child, edge.Parent)).ToArray(), cancellation);
         var blockers = routing.Failures.Sum(failure => failure.BlockingCards.Count + failure.BlockingRoutes.Count) + validity.Failures.Count;
 
         return new GraphRepairEvaluation(layout, ports, routing, validity.Crossings, new GraphRepairObjective(0, routing.Failures.Count, blockers));
@@ -677,14 +677,21 @@ internal sealed class GraphLayoutRepair
     }
 
     /// <summary>
-    /// The deterministic trial moves for the endpoints of a failed relation: away from its blocking cards,
-    /// either side of the relation, and toward the component's centre, in steps of one card plus a lane.
+    /// The deterministic trial moves of a failed relation. A card standing on the relation's straight way is
+    /// first slid square off it, to the nearer side and then the other, just far enough to clear the line —
+    /// the move a reader makes by hand. Then the endpoints are tried: away from the blocking cards, either
+    /// side of the relation, and toward the component's centre, in steps of one card plus a lane.
     /// </summary>
     private static IEnumerable<GraphRepairMove> Moves(GraphPlacementState state, RouteFailure failure)
     {
         var (child, parent) = state.Profile.Edges[failure.EdgeIndex];
         var step = GraphCard.Height + GraphPlacementConstants.CardGap;
         var ordinal = 0;
+
+        foreach (var move in BlockerSidesteps(state, failure, child, parent))
+        {
+            yield return move with { Ordinal = ordinal++ };
+        }
 
         foreach (var node in new[] { child, parent }.Distinct().OrderBy(node => node))
         {
@@ -713,6 +720,34 @@ internal sealed class GraphLayoutRepair
                 }
 
                 ordinal++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Slides each card that blocks a relation square off the line between the relation's two card centres:
+    /// first to the side it already leans to, then across to the other, by just what clears the card's own
+    /// extent, the card clearance and one lane. The ends of the relation are never the blocker.
+    /// </summary>
+    private static IEnumerable<GraphRepairMove> BlockerSidesteps(GraphPlacementState state, RouteFailure failure, int child, int parent)
+    {
+        var chord = Unit(state.CentreX[parent] - state.CentreX[child], state.CentreY[parent] - state.CentreY[child]);
+        if (chord is (0, 0))
+        {
+            yield break;
+        }
+
+        var normal = (X: -chord.Y, Y: chord.X);
+        foreach (var card in failure.BlockingCards.Where(card => card != child && card != parent).Distinct().OrderBy(card => card))
+        {
+            var offset = (normal.X * (state.CentreX[card] - state.CentreX[child])) + (normal.Y * (state.CentreY[card] - state.CentreY[child]));
+            var extent = (Math.Abs(normal.X) * state.Widths[card] / 2) + (Math.Abs(normal.Y) * GraphCard.Height / 2);
+            var clear = extent + GraphGeometryContract.CardCenterlineClearance + GraphPlacementConstants.CardGap;
+            var side = offset < 0 ? -1.0 : 1.0;
+            foreach (var target in new[] { side * clear, -side * clear })
+            {
+                var shift = target - offset;
+                yield return new GraphRepairMove(card, normal.X * shift, normal.Y * shift, 0);
             }
         }
     }

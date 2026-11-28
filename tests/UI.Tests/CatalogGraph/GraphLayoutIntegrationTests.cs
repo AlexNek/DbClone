@@ -44,16 +44,20 @@ public sealed class GraphLayoutIntegrationTests
     }
 
     [Fact]
-    public void The_radial_seed_routes_every_relation_of_a_catalog_of_settlements()
+    public void The_radial_seed_of_a_catalog_of_settlements_is_repaired_into_a_complete_picture()
     {
         var profile = GraphQualityFixtures.Profile(GraphQualityFixtures.Plaza);
         var layout = GraphPlacementState.From(GraphRadialSeed.Place(profile), profile).Assemble("radial");
         var ports = GraphPortAssigner.Assign(layout.Nodes, profile.Edges);
         ports.IsComplete.Should().BeTrue();
 
-        var routing = new GraphNonOrthogonalRouter().Route(layout.Nodes, profile, ports, default, new GraphEvaluationBudget(20_000));
+        // A table standing on a straight relation is cleared by the repair, not by the seed: the seed owes a
+        // start the repair finishes inside the selector's own allowance for one seed (2000 + 300 per relation).
+        var repaired = new GraphLayoutRepair().Repair(
+            GraphRadialSeed.Place(profile), profile, new GraphEvaluationBudget(2000 + (300 * profile.Edges.Count)), hunt: false);
 
-        routing.Failures.Should().BeEmpty();
+        repaired.IsSuccess.Should().BeTrue(string.Join(", ", repaired.Failures.Select(failure => $"{failure.EdgeIndex}:{failure.Kind}")));
+        GraphLayoutScore.MeasureHiddenRelations(profile, repaired.Candidate!.Layout.Nodes, repaired.Candidate.Routes).Should().Be(0);
     }
 
     [Fact]

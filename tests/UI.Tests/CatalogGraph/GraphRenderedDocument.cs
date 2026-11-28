@@ -14,6 +14,13 @@ internal sealed partial class GraphRenderedDocument
 {
     private const int SamplesPerSegment = 25;
     private const double BorderTolerance = 1.0;
+
+    /// <summary>
+    /// How far two numbers the page writes can drift from the engine's own: every coordinate is printed to
+    /// three decimals, so each end of a gap may be off by half a thousandth. Two ports the engine spaced exactly
+    /// one port step apart must still read as one step apart, not as a fused mark.
+    /// </summary>
+    private const double WrittenPrecision = 0.001;
     private readonly List<NodePlacement> _cards = [];
     private readonly List<bool> _cardAway = [];
     private readonly List<(int Index, string D, bool Away, GraphPoint Shift)> _strokes = [];
@@ -314,7 +321,7 @@ internal sealed partial class GraphRenderedDocument
             along.Sort();
             for (var index = 1; index < along.Count; index++)
             {
-                if (along[index] - along[index - 1] < GraphGeometryContract.MinimumPortStep)
+                if (along[index] - along[index - 1] < GraphGeometryContract.MinimumPortStep - WrittenPrecision)
                 {
                     MergedPortMarks++;
                 }

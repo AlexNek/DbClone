@@ -68,7 +68,7 @@ internal static class GraphLegendWriter
             "each record in the target table can be referenced by at most one record in the source table");
         Row(html, Dashed, "dashed", words.LegendOutside);
         Row(html, Loop, "loop", "the table points at itself — the one curve the picture draws");
-        Row(html, Card, "card", "one table: its name and row count; the cards are painted over the arrows, so a relation passing one runs behind it");
+        Row(html, Card, "card", "one table: its name and row count; no relation runs behind a table it does not join");
         Row(html, Collapsed, "collapsed", "a cyclic group as one box; select to expand");
         html.Append("</ul>\n</details>\n");
     }

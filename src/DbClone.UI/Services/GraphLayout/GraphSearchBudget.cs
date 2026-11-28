@@ -53,8 +53,12 @@ internal static class GraphSearchBudget
     /// <summary>How many rip-up rounds one routing pass may run.</summary>
     public const int MaximumRipUpRounds = 6;
 
-    /// <summary>How many placement moves one component may take during repair.</summary>
-    public const int MaximumRepairMovesPerComponent = 16;
+    /// <summary>
+    /// How many placement moves one component may take during repair. A seed of a catalog-sized component can
+    /// start with a score of relations a table stands on, and one move clears about one of them, so the cap sits
+    /// well above that count instead of ending the repair halfway through the tables it has to move aside.
+    /// </summary>
+    public const int MaximumRepairMovesPerComponent = 48;
 
     /// <summary>How many times repair may expand the canvas of one layout.</summary>
     public const int MaximumExpansions = 4;
@@ -66,9 +70,20 @@ internal static class GraphSearchBudget
     /// How many repair rounds the cheap path may take. The refining search is cut short by the watchdog, so
     /// the pass that has to answer has to be able to move a table out of the way instead of reporting what it
     /// found on the first evaluation — otherwise the promise of a complete picture past the limit rests on a
-    /// seed that happened to route first time.
+    /// seed that happened to route first time. Each round moves one table, and a seed may have a score of
+    /// relations to clear, so the cheap path is given the full repair's rounds; its time is bounded by
+    /// <see cref="MaximumCheapPathTime"/> instead.
     /// </summary>
-    public const int MaximumCheapRepairRounds = 6;
+    public const int MaximumCheapRepairRounds = 60;
+
+    /// <summary>
+    /// How long the cheap path's repairs may run once the watchdog has fired. Their operation caps bound one
+    /// seed, not the request: a catalog where every seed has relations to clear spends all of them on every seed
+    /// in turn. Past this time the repairs stop and a component with no layout ends the request on the plain
+    /// arrangement, flagged rough. Seeding and probing are not cut: they are bounded by their own operation caps
+    /// and cost seconds, and a seed that routes first time needs no repair at all.
+    /// </summary>
+    public static readonly TimeSpan MaximumCheapPathTime = TimeSpan.FromSeconds(30);
 
     /// <summary>How many substitution passes the crossing-removal search makes over one layout.</summary>
     public const int MaximumCrossingPasses = 8;
@@ -86,6 +101,12 @@ internal static class GraphSearchBudget
     /// guard and its own time slice rather than by a low move count.
     /// </summary>
     public const int MaximumBeautifyCrossingMoves = 60;
+
+    /// <summary>
+    /// How many tables the relocation pass may carry across the picture on one layout. Each pass keeps the first
+    /// relocation that lowers the crossings, so the count bounds the passes, not the trials inside one.
+    /// </summary>
+    public const int MaximumRelocationPasses = 40;
 
     /// <summary>How many crossings the beauty pass tries placement moves for in one round.</summary>
     public const int MaximumBeautifyCrossingsPerRound = 8;

@@ -19,12 +19,17 @@ public sealed class GraphLayoutValidityTests
     ];
 
     [Fact]
-    public void A_chord_passes_behind_a_card_it_does_not_join_and_a_curve_may_not()
+    public void Neither_a_chord_nor_a_curve_may_run_behind_a_card_it_does_not_join()
     {
         // Card 2 stands between the two cards the relation joins. The cards are painted over the ink, so a
-        // straight relation running behind a table is the picture a catalog draws; a curve, which nothing
-        // hides, still may not enter a card it does not join.
-        Validate([Straight(0, (100, 100), (400, 100))], [new(0, 1)]).IsValid.Should().BeTrue();
+        // straight relation running behind that table is one the reader cannot see: it is a collision naming
+        // the card, exactly as a curve entering it is.
+        var chord = Validate([Straight(0, (100, 100), (400, 100))], [new(0, 1)]);
+
+        var blocked = chord.Failures.Should().ContainSingle().Subject;
+        blocked.Kind.Should().Be(ERouteFailureKind.CardCollision);
+        blocked.EdgeIndex.Should().Be(0);
+        blocked.BlockingCards.Should().Equal(2);
 
         var curve = Validate([Curve(0, (100, 100), (400, 100))], [new(0, 1)]);
 

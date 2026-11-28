@@ -577,10 +577,10 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
     // ── T25: no arrow over a card, and a fan-in stays around its parent ───────────
 
     [Fact]
-    public void A_chord_runs_behind_a_card_and_no_curve_enters_one_it_does_not_join()
+    public void No_relation_of_a_ring_and_a_fan_runs_behind_a_card_it_does_not_join()
     {
-        // The cards are painted over the ink, so a chord passing behind a table it does not join is the
-        // picture, not a fault; a curve is hidden by nothing, so it still may not enter a card.
+        // The cards are painted over the ink, so a chord passing behind a table it does not join is a relation
+        // the reader cannot see. The placement clears every such table; a curve may not enter one either.
         var fixture = CatalogGraphFixture.Create();
         for (var table = 0; table < 6; table++)
         {
@@ -607,24 +607,21 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
         var behind = layout.Edges
             .Where(route => route.Geometry == EEdgeGeometry.Straight)
             .Count(route => CardsUnder(layout, model, route).Count > 0);
-        behind.Should().BeGreaterThan(
-            0,
-            "a catalog of one ring and a fan draws chords behind the tables that stand in their way");
+        behind.Should().Be(0, "no straight relation runs behind a table it does not join");
 
         AssertNoCurveCrossesACard(layout, model);
     }
 
     [Fact]
-    public void A_card_standing_on_a_straight_way_is_passed_behind_it()
+    public void A_card_standing_on_a_straight_way_is_moved_off_it()
     {
         // Three tables stand on one line under the table they name, so the relation from the last of them
-        // back to the first has one table standing on its straight way. The relation stays the chord between
-        // its two ports and the card is painted over it — never a bow round the card, and never a set of
-        // right-angle turns drawn through the corridors between the cards.
+        // back to the first has one table standing on its straight way. The router never bends the chord round
+        // that card and never draws it behind the card: it names the card, and the engine moves the card off
+        // the line, so the relation stays one straight chord nothing covers.
         //
-        // Which arrangement a catalog is drawn in is the selector's contest. The claim here is what becomes of a
-        // chord the moment a card stands on its way, so the band the claim describes is placed by the seed that
-        // states it — three tables on one line under the table they name — and routed by the production router.
+        // The band the claim starts from is placed by the seed that states it — three tables on one line under
+        // the table they name — and routed by the production router; the answer is the whole engine's.
         var fixture = CatalogGraphFixture.Create().Table("bowed", "parent", 7);
         for (var child = 0; child < 3; child++)
         {
@@ -646,25 +643,18 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
         var profile = GraphQualityFixtures.Profile(model);
         var band = GraphRankedSeed.Place(profile);
         var routed = new GraphNonOrthogonalRouter().Route(band.Nodes, profile, GraphPortAssigner.Assign(band.Nodes, profile.Edges));
-        routed.IsComplete.Should().BeTrue("the band draws every relation it is asked to");
-        var layout = new CatalogGraphLayout(
-            band.Nodes,
-            routed.Routes.Select(route => route!).ToArray(),
-            band.Width,
-            band.Height);
-
         var blocked = model.Edges.Single(edge => edge.Name == "fk_child02_child00");
+        var refusal = routed.Failures.Should().ContainSingle(failure => failure.EdgeIndex == blocked.Index).Subject;
+        refusal.Kind.Should().Be(ERouteFailureKind.CardCollision, "the band's middle table stands on the chord");
+        refusal.BlockingCards.Should().NotBeEmpty().And.NotContain(blocked.ChildIndex).And.NotContain(blocked.ParentIndex);
+
+        var layout = Picture(model);
         var route = layout.Edges[blocked.Index];
 
         route.Shape.Should().Be(EEdgeShape.Line, "no cycle closes here, so the line style is the plain one");
-        route.Geometry.Should().Be(
-            EEdgeGeometry.Straight,
-            "the chord between the two ports is the picture, and the card in its way is painted over it");
+        route.Geometry.Should().Be(EEdgeGeometry.Straight, "a relation is never bent round a card");
         route.Points.Should().HaveCount(2, "nothing bows: the two ports are the whole relation");
-
-        var behind = CardsUnder(layout, model, route).Distinct().ToList();
-        behind.Should().NotBeEmpty("the table standing on the straight way is painted over the chord, not dodged");
-        behind.Should().NotContain(blocked.ChildIndex).And.NotContain(blocked.ParentIndex);
+        CardsUnder(layout, model, route).Should().BeEmpty("the table that stood on the straight way was moved off it");
 
         AssertNoCurveCrossesACard(layout, model);
     }
@@ -856,18 +846,18 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
             .Select(edge => layout.Nodes[edge.ChildIndex])
             .ToList();
 
-        hubCard.Centre.Y.Should().BeLessThan(
-            crowd.Min(card => card.Centre.Y),
-            "the table thirteen tables name stands in the band over them, never at the end of a row of them");
-
+        // Thirteen children dealt in rows under the hub would put every second-row relation behind a first-row
+        // card, which no picture may draw; the fan stands around the hub instead. So the hub is asserted to
+        // stand inside its children's span on both axes, never off at one end of them.
         hubCard.Centre.X.Should().BeInRange(
             crowd.Min(card => card.Centre.X),
             crowd.Max(card => card.Centre.X),
             "the hub is drawn over its children's own span, not off at one end of it");
 
-        crowd.Select(card => card.TopLeft.Y).Distinct().Count().Should().BeGreaterThan(
-            1,
-            "thirteen tables are wider than a page, so they are dealt in rows under their parent");
+        hubCard.Centre.Y.Should().BeInRange(
+            crowd.Min(card => card.Centre.Y),
+            crowd.Max(card => card.Centre.Y),
+            "the table thirteen tables name stands among them, never at the end of a row of them");
 
         (layout.Width / layout.Height).Should().BeLessThan(
             6,
@@ -876,6 +866,8 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
         AssertNoCardsOverlap(layout);
         AssertNoCurveCrossesACard(layout, model);
         AssertNoTwoArrowsRunOnOneStroke(layout);
+        layout.Edges.Where(route => route.Geometry == EEdgeGeometry.Straight)
+            .Should().OnlyContain(route => CardsUnder(layout, model, route).Count == 0, "no relation runs behind a card");
     }
 
     [Fact]

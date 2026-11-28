@@ -178,21 +178,24 @@ public sealed class GraphLayoutRepairTests
     }
 
     [Fact]
-    public void Star_beautification_clears_a_hidden_spoke_without_requiring_an_existing_crossing()
+    public void A_star_leaf_standing_on_another_leaf_spoke_is_moved_off_it()
     {
-        // Arrange: one central leaf hides another leaf's chord; the three triangular communities stand apart.
-        var (profile, candidate) = ObscuredStar();
+        // Arrange: one central leaf stands on another leaf's chord; the three triangular communities stand apart.
+        // A chord behind a card is a collision, so the draft is not a layout until the leaf is moved.
+        var (profile, draft) = ObscuredStar();
         var star = GraphClusterStarLayout.Detect(profile)!.Value;
-        candidate.CrossingCount.Should().Be(0);
-        GraphLayoutScore.MeasureHiddenRelations(profile, candidate.Layout.Nodes, candidate.Routes).Should().Be(1);
+        var unrepaired = new GraphLayoutRepair(0).Repair(draft, profile, new GraphEvaluationBudget(2000), hunt: false);
+        unrepaired.IsSuccess.Should().BeFalse("a chord behind a card it does not join is not a valid route");
+        unrepaired.Failures.Should().Contain(failure => failure.Kind == ERouteFailureKind.CardCollision);
 
         // Act
-        var after = new GraphLayoutRepair().BeautifyCrossings(candidate, profile, new GraphEvaluationBudget(2000));
+        var repaired = new GraphLayoutRepair().Repair(draft, profile, new GraphEvaluationBudget(20_000), hunt: false);
 
         // Assert
+        repaired.IsSuccess.Should().BeTrue(string.Join(", ", repaired.Failures.Select(failure => $"{failure.EdgeIndex}:{failure.Kind}")));
+        var after = repaired.Candidate!;
         GraphLayoutScore.MeasureHiddenRelations(profile, after.Layout.Nodes, after.Routes).Should().Be(0);
-        after.CrossingCount.Should().BeLessThanOrEqualTo(candidate.CrossingCount);
-        GraphClusterStarLayout.Preserves(candidate.Layout.Nodes, after.Layout.Nodes, star.Clusters, star.Hub).Should().BeTrue();
+        GraphClusterStarLayout.Preserves(draft.Nodes, after.Layout.Nodes, star.Clusters, star.Hub).Should().BeTrue();
         GraphLayoutScore.MeasureClusterOverlap(profile, after.Layout.Nodes, GraphPlacementConstants.ClusterGap)
             .Should().BeApproximately(0, 1e-6);
         after.Routes.Should().HaveCount(profile.Edges.Count).And.OnlyContain(route => route.Geometry == EEdgeGeometry.Straight);
@@ -200,26 +203,32 @@ public sealed class GraphLayoutRepairTests
     }
 
     [Fact]
-    public void Star_beautification_can_clear_several_blockers_of_the_same_chord()
+    public void Repair_clears_several_cards_standing_on_the_same_chord()
     {
         // Arrange
-        var (profile, candidate) = ObscuredStar(several: true);
-        GraphLayoutScore.MeasureHiddenRelations(profile, candidate.Layout.Nodes, candidate.Routes).Should().Be(2);
+        var (profile, draft) = ObscuredStar(several: true);
+        new GraphLayoutRepair(0).Repair(draft, profile, new GraphEvaluationBudget(2000), hunt: false).IsSuccess.Should().BeFalse();
 
         // Act
-        var after = new GraphLayoutRepair().BeautifyCrossings(candidate, profile, new GraphEvaluationBudget(2000));
+        var repaired = new GraphLayoutRepair().Repair(draft, profile, new GraphEvaluationBudget(20_000), hunt: false);
 
         // Assert
-        GraphLayoutScore.MeasureHiddenRelations(profile, after.Layout.Nodes, after.Routes).Should().Be(0);
-        after.CrossingCount.Should().BeLessThanOrEqualTo(candidate.CrossingCount);
-        AssertValid(after.Layout.Nodes, profile, after.Routes);
+        repaired.IsSuccess.Should().BeTrue(string.Join(", ", repaired.Failures.Select(failure => $"{failure.EdgeIndex}:{failure.Kind}")));
+        GraphLayoutScore.MeasureHiddenRelations(profile, repaired.Candidate!.Layout.Nodes, repaired.Candidate.Routes).Should().Be(0);
+        AssertValid(repaired.Candidate.Layout.Nodes, profile, repaired.Candidate.Routes);
     }
 
     [Fact]
     public void A_complete_improvement_is_reported_before_cancellation_interrupts_the_next_trial()
     {
-        // Arrange
-        var (profile, candidate) = ObscuredStar();
+        // Arrange: the wide force arrangement of a hub crosses several of its spokes, and the beauty pass is
+        // known to uncross some of them, so its first validated improvement is a complete layout.
+        var profile = GraphQualityFixtures.Profile("hub");
+        var wide = GraphDraftSeeds.Generate(profile, default, 5, clustering: false).Single(seed => seed.Name == "force-wide");
+        var repaired = new GraphLayoutRepair().Repair(wide, profile, new GraphEvaluationBudget(20_000), hunt: false);
+        repaired.IsSuccess.Should().BeTrue();
+        var candidate = repaired.Candidate!;
+        candidate.CrossingCount.Should().BeGreaterThan(0);
         using var stop = new CancellationTokenSource();
         GraphLayoutCandidate? retained = null;
 
@@ -231,12 +240,11 @@ public sealed class GraphLayoutRepairTests
         action.Should().Throw<OperationCanceledException>();
         retained.Should().NotBeNull();
         retained!.Routes.Should().HaveCount(profile.Edges.Count);
-        GraphLayoutScore.MeasureHiddenRelations(profile, retained.Layout.Nodes, retained.Routes).Should().Be(0);
+        retained.CrossingCount.Should().BeLessThan(candidate.CrossingCount);
         AssertValid(retained.Layout.Nodes, profile, retained.Routes);
-        GraphLayoutScore.MeasureHiddenRelations(profile, candidate.Layout.Nodes, candidate.Routes).Should().Be(1);
     }
 
-    private static (GraphLayoutProfile Profile, GraphLayoutCandidate Candidate) ObscuredStar(bool several = false)
+    private static (GraphLayoutProfile Profile, GraphDraftLayout Draft) ObscuredStar(bool several = false)
     {
         var edges = new List<(int Child, int Parent)> { (1, 0), (2, 0), (3, 0), (4, 0) };
         foreach (var first in new[] { 5, 8, 11 })
@@ -246,6 +254,7 @@ public sealed class GraphLayoutRepairTests
             edges.Add((first + 2, first));
             edges.Add((first + 2, first + 1));
         }
+
         var profile = GraphLayoutProfile.Create(Enumerable.Repeat(140d, 14).ToArray(), edges);
         GraphClusterStarLayout.Detect(profile).Should().NotBeNull();
         GraphPoint[] points = [new(2000, 2000), new(2000, 2300), new(2000, 2600), new(1400, 1900), new(2600, 1900),
@@ -253,10 +262,8 @@ public sealed class GraphLayoutRepairTests
             new(3400, 2100), new(3600, 1900), new(3600, 2300)];
         if (several) points[3] = new(2000, 2450);
         var cards = points.Select((point, node) => new NodePlacement(node, point, 140, Height)).ToArray();
-        var draft = new GraphDraftLayout("clustered", cards, 4000, 3600);
-        return (profile, new GraphLayoutRepair(0).Repair(draft, profile, new GraphEvaluationBudget(2000), hunt: false).Candidate!);
+        return (profile, new GraphDraftLayout("clustered", cards, 4000, 3600));
     }
-
     private static GraphEvaluationBudget NewBudget() => new(GraphSearchBudget.MaximumGeometryEvaluations);
 
     private static EdgeRoute Bent(int edge, GraphEdgeEnds ends, double lift) =>
