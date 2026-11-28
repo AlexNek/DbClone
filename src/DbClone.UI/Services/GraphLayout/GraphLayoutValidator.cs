@@ -28,8 +28,8 @@ internal sealed class GraphLayoutValidator
     /// </summary>
     private const double OwnCardInset = 2;
 
-    /// <summary>The smallest sine of the angle between a route's end direction and the border (about five degrees).</summary>
-    private const double MinimumApproachSine = 0.087;
+    /// <summary>The smallest sine of the angle between a route's end direction and the border, the same number the port assigner deals to.</summary>
+    private const double MinimumApproachSine = GraphGeometryContract.MinimumApproachSine;
 
     /// <summary>The distance between two samples taken along a route when measuring a shared run.</summary>
     private const double SampleStep = GraphGeometryContract.MinimumCenterlineDistance / 2;

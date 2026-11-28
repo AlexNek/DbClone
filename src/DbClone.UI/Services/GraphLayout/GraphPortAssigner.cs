@@ -5,8 +5,11 @@ namespace DbClone.UI.Services.GraphLayout;
 /// the side that faces its other end; ends on one side are ordered by where the other end stands, then by
 /// edge and parallel ordinal, so a fan does not braid and parallel relations keep the same order at both
 /// ends. Ports are a <see cref="GraphGeometryContract.MinimumPortStep"/> apart and never coincide. A side
-/// that is full passes the end to the nearest side with a free slot; a card with no free slot anywhere
-/// is a <see cref="ERouteFailureKind.PortCapacity"/> failure, which only a wider card resolves.
+/// whose chord cannot leave the border at <see cref="GraphGeometryContract.MinimumApproachSine"/> is taken
+/// only when no facing side that can is free, because the validator refuses such a route and the relation
+/// would be lost from the picture. A side that is full passes the end to the nearest side with a free slot;
+/// a card with no free slot anywhere is a <see cref="ERouteFailureKind.PortCapacity"/> failure, which only
+/// a wider card resolves.
 /// </summary>
 internal static class GraphPortAssigner
 {
@@ -102,9 +105,10 @@ internal static class GraphPortAssigner
         side is EEdgeSide.Top or EEdgeSide.Bottom ? node.Width : node.Height;
 
     /// <summary>
-    /// The border the peer stands in front of, taking the narrowest gap; then the others by angular deviation
-    /// from the facing vector. A border faces the peer when the peer lies beyond it and its stretch overlaps
-    /// the peer's, which is what makes a wide card that rules a fan face its children along its whole border
+    /// The border the peer stands in front of, taking the narrowest gap; then the borders whose chord can
+    /// leave them at the approach angle the validator requires; then the others by angular deviation from the
+    /// facing vector. A border faces the peer when the peer lies beyond it and its stretch overlaps the
+    /// peer's, which is what makes a wide card that rules a fan face its children along its whole border
     /// and a child face the fan it stands under — neither of them would be found by comparing centres.
     /// </summary>
     private static EEdgeSide? Choose(
@@ -120,8 +124,10 @@ internal static class GraphPortAssigner
                 Side: candidate,
                 Order: order,
                 Gap: end.Node == end.Peer ? (candidate == EEdgeSide.Top ? 0 : double.MaxValue) : Gap(node, peer, candidate),
+                Leaves: end.Node == end.Peer || LeavesAtAngle(node, peer, candidate),
                 Deviation: Deviation(candidate, vx, vy)))
-            .OrderBy(candidate => candidate.Gap).ThenBy(candidate => candidate.Deviation).ThenBy(candidate => candidate.Order);
+            .OrderBy(candidate => candidate.Gap).ThenByDescending(candidate => candidate.Leaves)
+            .ThenBy(candidate => candidate.Deviation).ThenBy(candidate => candidate.Order);
 
         foreach (var candidate in candidates)
         {
@@ -134,6 +140,53 @@ internal static class GraphPortAssigner
 
         return null;
     }
+
+    /// <summary>
+    /// Whether the chord a side deals leaves that side's border at the angle the validator requires. The port
+    /// is taken where the peer stands and the other end at the border facing it, because that is the segment
+    /// the router draws: a border the peer stands beside rather than beyond sends its chord along the card's
+    /// own edge, and the relation is then refused as one that leaves in the wrong direction.
+    /// </summary>
+    private static bool LeavesAtAngle(NodePlacement node, NodePlacement peer, EEdgeSide side)
+    {
+        var port = Facing(node, side, side is EEdgeSide.Top or EEdgeSide.Bottom ? peer.Centre.X : peer.Centre.Y);
+        var target = Facing(peer, Opposite(side), side is EEdgeSide.Top or EEdgeSide.Bottom ? port.X : port.Y);
+        var (dx, dy) = (target.X - port.X, target.Y - port.Y);
+        var length = Math.Sqrt((dx * dx) + (dy * dy));
+        if (length == 0)
+        {
+            return false;
+        }
+
+        var (nx, ny) = Normal(side);
+
+        return ((nx * dx) + (ny * dy)) / length >= GraphGeometryContract.MinimumApproachSine;
+    }
+
+    /// <summary>The point a card's border deals to the given position along it, kept inside its corner insets.</summary>
+    private static GraphPoint Facing(NodePlacement node, EEdgeSide side, double along)
+    {
+        var (first, last) = Interval(Length(node, side));
+        var origin = side is EEdgeSide.Top or EEdgeSide.Bottom ? node.TopLeft.X : node.TopLeft.Y;
+
+        return PointAt(node, side, Math.Clamp(along, origin + first, origin + last) - origin);
+    }
+
+    private static EEdgeSide Opposite(EEdgeSide side) => side switch
+    {
+        EEdgeSide.Top => EEdgeSide.Bottom,
+        EEdgeSide.Bottom => EEdgeSide.Top,
+        EEdgeSide.Left => EEdgeSide.Right,
+        _ => EEdgeSide.Left,
+    };
+
+    private static (double X, double Y) Normal(EEdgeSide side) => side switch
+    {
+        EEdgeSide.Top => (0.0, -1.0),
+        EEdgeSide.Right => (1.0, 0.0),
+        EEdgeSide.Bottom => (0.0, 1.0),
+        _ => (-1.0, 0.0),
+    };
 
     /// <summary>
     /// How far beyond a border the peer stands, or <see cref="double.MaxValue"/> when it does not stand beyond
@@ -162,13 +215,7 @@ internal static class GraphPortAssigner
     /// <summary>The angle between a side's outward normal and the facing vector. A tie in the facing vector is settled by side order.</summary>
     private static double Deviation(EEdgeSide side, double vx, double vy)
     {
-        var (nx, ny) = side switch
-        {
-            EEdgeSide.Top => (0.0, -1.0),
-            EEdgeSide.Right => (1.0, 0.0),
-            EEdgeSide.Bottom => (0.0, 1.0),
-            _ => (-1.0, 0.0),
-        };
+        var (nx, ny) = Normal(side);
         var length = Math.Sqrt((vx * vx) + (vy * vy));
 
         return length == 0 ? 0 : Math.Acos(Math.Clamp(((nx * vx) + (ny * vy)) / length, -1, 1));
@@ -202,13 +249,13 @@ internal static class GraphPortAssigner
         side is EEdgeSide.Top or EEdgeSide.Bottom ? nodes[end.Peer].Centre.X : nodes[end.Peer].Centre.Y;
 
     /// <summary>
-    /// Where on the side each end sits. When every peer of the side stands on that border — the border of a
-    /// table that receives a fan inside it — each port is dealt to where its own peer stands, so every
-    /// relation of the fan leaves on a lane of its own instead of converging into a band and crossing the
-    /// cards between. Otherwise the ports are packed one port step apart and the band is centred, so no head
-    /// crowds its neighbour. The band is always at least a port step apart and inside the corner insets, in
-    /// the order the peers stand in. The wish list is compared in the page's own coordinates, so a widened
-    /// card deals its fans over its whole border and not over the first width of it.
+    /// Where on the side each end sits. Every port is dealt as near its own peer as the border allows, so each
+    /// relation points at the card it goes to instead of converging into a band: a port at the middle of a
+    /// border sends a peer that stands beyond its end a chord along the edge it is drawn on, and the validator
+    /// refuses a route that leaves at less than the approach angle. Two peers that ask for the same place are
+    /// spread a port step apart, and the band they spread into is carried back inside the border as a whole, so
+    /// the ports keep their order, stay a step apart and never coincide. The wish list is compared in the page's
+    /// own coordinates, so a widened card deals its fans over its whole border and not over the first width of it.
     /// </summary>
     private static double[] Positions(
         IReadOnlyList<NodePlacement> nodes,
@@ -222,22 +269,10 @@ internal static class GraphPortAssigner
         var origin = side is EEdgeSide.Top or EEdgeSide.Bottom ? node.TopLeft.X : node.TopLeft.Y;
         var (low, high) = (origin + first, origin + last);
         var wanted = new double[ordered.Length];
-        var above = true;
 
         for (var at = 0; at < ordered.Length; at++)
         {
-            wanted[at] = Along(nodes, ordered[at], side);
-            above &= wanted[at] >= low && wanted[at] <= high;
-        }
-
-        if (!above)
-        {
-            var span = (ordered.Length - 1) * step;
-            var start = ((low + high) / 2) - (span / 2);
-            for (var at = 0; at < ordered.Length; at++)
-            {
-                wanted[at] = Math.Clamp(start + (at * step), low, high);
-            }
+            wanted[at] = Math.Clamp(Along(nodes, ordered[at], side), low, high);
         }
 
         // Two peers that stand in nearly the same place may ask for the same slot: the band is spread around
@@ -256,7 +291,15 @@ internal static class GraphPortAssigner
 
         for (var at = 0; at < wanted.Length; at++)
         {
-            wanted[at] = Math.Clamp((left[at] + right[at]) / 2, low, high) - origin;
+            wanted[at] = (left[at] + right[at]) / 2;
+        }
+
+        // The spread may carry the band past an end of the border. It is moved back inside as a whole rather
+        // than every port clamped on its own, which would bring two ports onto one place and cost a step.
+        var shift = wanted[^1] > high ? high - wanted[^1] : wanted[0] < low ? low - wanted[0] : 0.0;
+        for (var at = 0; at < wanted.Length; at++)
+        {
+            wanted[at] += shift - origin;
         }
 
         return wanted;

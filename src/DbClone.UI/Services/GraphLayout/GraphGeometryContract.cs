@@ -32,6 +32,13 @@ internal static class GraphGeometryContract
     /// <summary>The smallest angle, in radians, at which two routes may cross as an isolated crossing (20 degrees).</summary>
     public const double MinimumCrossingAngle = Math.PI / 9;
 
+    /// <summary>
+    /// The smallest sine of the angle at which a route leaves the border it stands on (about five degrees). A
+    /// stroke that hugs its own card's edge reads as a line under the card rather than as an arrow pointing at
+    /// it, so the validator refuses it and the port assigner must not deal a port that can only produce one.
+    /// </summary>
+    public const double MinimumApproachSine = 0.087;
+
     /// <summary>The length around a classified crossing that shared-run detection leaves out.</summary>
     public const double CrossingNeighborhoodLength = 12;
 
