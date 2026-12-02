@@ -327,6 +327,40 @@ internal static class CatalogGraphScript
     renderPanel(index);
   }
 
+  // The pick: the cards the reader claimed for group work, beside the one card `focus` describes. This
+  // function is the one place the `picked` class is applied or removed, and its clearing half walks
+  // every card and not the set's members, because a page handed out of the viewer is a serialisation of
+  // the live DOM — the rings a captured pick was wearing must not outlive it (D1, D6).
+  function paintPick() {
+    nodes.forEach(function (element2) {
+      element2.classList.toggle("picked", picked.has(Number(element2.getAttribute("data-n"))));
+    });
+  }
+
+  // The implicit statement of a plain press or click on a card: "this one, now" (D1). A card the reader
+  // already holds keeps the pick standing — the click only points inside it.
+  function claimPick(index) {
+    if (picked.has(index)) return;
+    picked.clear();
+    picked.add(index);
+    paintPick();
+  }
+
+  // Ctrl+click is a flip-flop and the only way back out of a pick one card at a time: it tests the
+  // membership the press left standing, so an unpicked card enters and a picked one leaves, and the
+  // same gesture twice on one card returns the pick to what it was (D1). The write lands before the
+  // focus, never after — a focus that came first would light a card the write had just dropped.
+  function togglePick(index) {
+    if (picked.has(index)) {
+      picked.delete(index);
+    } else {
+      picked.add(index);
+    }
+    paintPick();
+    if (picked.size === 0) { clearSelection(); return; }
+    focusNode(index);
+  }
+
   function toggleGroup(number) {
     var members = 0;
     nodes.forEach(function (element2) {
@@ -497,6 +531,39 @@ internal static class CatalogGraphScript
     });
   }
 
+  // The pick's release (D7): the whole hand is put back in one pass. First every card sheds its carried
+  // place and loop offset; then a card that still has a partner carried by another drag has its own
+  // arrows drawn straight again; and last every edge with neither end carried is restored from the
+  // routing. The restore is the pass's final write because a reflow is card-wide — one that ran after
+  // the restore would draw a restored line straight again, and which line that hit would depend on
+  // the order of the walk. An edge between two released cards is resolved twice to the same line.
+  // The single-card release above stays exactly as it is: its own interleaving belongs to that older
+  // gesture, not to this feature.
+  function releasePick(indexes) {
+    indexes.forEach(function (index) {
+      carried.delete(index);
+      var card = cardElement(index);
+      if (card) card.removeAttribute("transform");
+      shiftLoops(index, { x: 0, y: 0 });
+    });
+    indexes.forEach(function (index) {
+      var held = (edgesOfNode.get(index) || []).some(function (edgeIndex) {
+        var edge = data.edges[edgeIndex];
+        return carried.has(edge.c === index ? edge.p : edge.c);
+      });
+      if (held) reflow(index);
+    });
+    indexes.forEach(function (index) {
+      (edgesOfNode.get(index) || []).forEach(function (edgeIndex) {
+        var edge = data.edges[edgeIndex];
+        if (carried.has(edge.c === index ? edge.p : edge.c)) return;
+        var path = routed.get(edgeIndex);
+        var at = labelAt.get(edgeIndex);
+        if (path !== undefined && at) setEdge(edgeIndex, path, Number(at.x), Number(at.y));
+      });
+    });
+  }
+
   // A hit may name a table the picture is not showing: outside the neighbourhood it opened on,
   // switched off by a chip, or folded into a collapsed cyclic group. Selecting the hit has to show
   // that table — a search whose result selects a card nobody can see reads as a search that does
@@ -543,6 +610,9 @@ internal static class CatalogGraphScript
     });
 
     updateCounts();
+    // A search hit claims the card it reveals, so the revealed table is the pick the next drag reaches
+    // (D1). The paths that only focus leave the set standing.
+    claimPick(index);
     focusNode(index);
     bringIntoView(index);
   }
@@ -617,6 +687,21 @@ internal static class CatalogGraphScript
   // the one coordinate a reader may state, and it never travels back into the arrangement.
   var carried = new Map();
   var moving = null;
+  // The cards the reader claimed for group work, by node index. Screen state and nothing more: it never
+  // travels back into the arrangement, and it dies with the document (D1).
+  var picked = new Set();
+  // The cards the last press took hold of and moved together, by node index. The press writes it and
+  // it outlives the pointerup: the click and the double-click that follow release the cards the press
+  // held, not whichever card the pointer happens to hit (D4, D7).
+  var hand = [];
+  // The shift-drag rectangle: whether the standing press owns one, its element, and the screen point it
+  // started from (D2, D3). The element is built on the first move and removed on the release; the
+  // page writes nothing into it, and its namespace is taken by reference from the viewport it joins —
+  // the document ships no address at all, and needs none.
+  var banding = false;
+  var band = null;
+  var bandX = 0;
+  var bandY = 0;
   // The constraints that meet each table, so a card the reader carries takes its own arrows with it
   // and leaves every other arrow where the layout drew it.
   var edgesOfNode = new Map();
@@ -803,6 +888,59 @@ internal static class CatalogGraphScript
     zoomAround(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX, event.clientY);
   }, { passive: false });
 
+  // Which cards a press takes hold of, as node indexes (D4). A pressed card that belongs to the pick
+  // pulls in every visible member of it — the key governs the claim and never the hand, because the
+  // double-click that follows a Ctrl-held group drag needs the whole hand to put the pick back. A press
+  // on a card outside the pick is today's one-card gesture: a plain press claims that card here, where
+  // the click's claim has moved to, while a press held with Ctrl/Meta claims nothing, so the click's
+  // flip-flop still sees the membership as it stood and adds the card. Invisible members stay out of
+  // the hand — a card the reader cannot see is not one he is moving.
+  function pressTargets(event, card) {
+    if (!card) return [];
+    var index = Number(card.getAttribute("data-n"));
+    if (!picked.has(index)) {
+      if (!event.ctrlKey && !event.metaKey) claimPick(index);
+      return [index];
+    }
+    var members = [];
+    nodes.forEach(function (element2) {
+      if (!picked.has(Number(element2.getAttribute("data-n")))) return;
+      if (!shown(element2) || element2.classList.contains("hidden")) return;
+      members.push(Number(element2.getAttribute("data-n")));
+    });
+    return members;
+  }
+
+  // Where a pointer stands on the canvas: the pan and the zoom the transform applies are these very
+  // numbers, so the screen point comes back through them the same way the picture is placed (D3).
+  function canvasPoint(clientX, clientY) {
+    var stage = svg.getBoundingClientRect();
+    return { x: (clientX - stage.left - shiftX) / scale, y: (clientY - stage.top - shiftY) / scale };
+  }
+
+  // What a finished band claims (D2): every shown, unfolded card it covers replaces the pick. The pair
+  // is not optional — a folded group's members answer the box lookup just as drawn cards do, so
+  // without it the band would claim cards the reader cannot see, and the next drag would carry them
+  // invisibly. The card the panel describes is the lowest covered one, because a band names a set and
+  // a set needs one stated order to answer the same way twice. An empty band puts the pick down the
+  // same way the click on empty ground that follows it puts the selection down.
+  function pickWithin(left, top, right, bottom) {
+    var covered = [];
+    nodes.forEach(function (element2) {
+      if (!shown(element2) || element2.classList.contains("hidden")) return;
+      var index = Number(element2.getAttribute("data-n"));
+      var box = cardBox(index);
+      if (!box) return;
+      if (box.right < left || box.left > right || box.bottom < top || box.top > bottom) return;
+      covered.push(index);
+    });
+    picked.clear();
+    covered.forEach(function (index) { picked.add(index); });
+    paintPick();
+    if (covered.length === 0) { clearSelection(); return; }
+    focusNode(Math.min.apply(null, covered));
+  }
+
   svg.addEventListener("pointerdown", function (event) {
     dragging = true;
     travelled = 0;
@@ -814,7 +952,23 @@ internal static class CatalogGraphScript
     // arrows that join it follow.
     moving = event.target.closest ? event.target.closest("#viewport .node") : null;
     if (moving && (!shown(moving) || moving.classList.contains("hidden"))) moving = null;
-    if (moving) moving.classList.add("moving");
+    // The press resolves the whole hand and classes every member of it: a pick is held by all its
+    // cards, not only by the one under the pointer (D4).
+    hand = pressTargets(event, moving);
+    for (var h = 0; h < hand.length; h++) {
+      var held = cardElement(hand[h]);
+      if (held) held.classList.add("moving");
+    }
+    // A press with Shift over ground that holds no card, no collapsed group's box and no arrow stops
+    // being a pan and becomes a band (D2). The two extra guards are the ones the click handler already
+    // carries: the shipped press asks only for a card, and an outline that merely passes over the box
+    // of a group, or over a line, keeps the gesture it has today. The band's own travel is read from
+    // the pointer counter the click reads, so no flag decides between a band and a click here.
+    banding = !moving && event.shiftKey &&
+      !(event.target.closest && event.target.closest("[data-g]")) &&
+      !(event.target.closest && event.target.closest(".edge"));
+    bandX = event.clientX;
+    bandY = event.clientY;
     svg.classList.add("dragging");
     svg.setPointerCapture(event.pointerId);
   });
@@ -828,14 +982,44 @@ internal static class CatalogGraphScript
     pointerX = event.clientX;
     pointerY = event.clientY;
 
+    if (banding) {
+      // The band is drawn in the viewport's own namespace, by reference and never as an address: the
+      // served document carries none, and the shipped test says so (D3). It is never built through the
+      // element() helper, which creates an HTML element that would draw no geometry and assigns a
+      // className that an SVG element keeps read-only under the strict mode this script runs in. The
+      // shape carries attributes only — no writer of the picture touches it again.
+      if (!band) {
+        band = document.createElementNS(view.namespaceURI, "rect");
+        band.setAttribute("class", "marquee");
+        view.appendChild(band);
+      }
+      var here = canvasPoint(event.clientX, event.clientY);
+      var there = canvasPoint(bandX, bandY);
+      band.setAttribute("x", drawable(Math.min(here.x, there.x)));
+      band.setAttribute("y", drawable(Math.min(here.y, there.y)));
+      band.setAttribute("width", drawable(Math.abs(here.x - there.x)));
+      band.setAttribute("height", drawable(Math.abs(here.y - there.y)));
+      return;
+    }
+
     if (moving) {
-      var index = Number(moving.getAttribute("data-n"));
-      var far = carried.get(index) || { x: 0, y: 0 };
-      far = { x: far.x + stepX / scale, y: far.y + stepY / scale };
-      carried.set(index, far);
-      moving.setAttribute("transform", "translate(" + drawable(far.x) + "," + drawable(far.y) + ")");
-      reflow(index);
-      shiftLoops(index, far);
+      // Two loops over the hand, in this order (D4): every card gains its carried place and its
+      // transform before any arrow is drawn, so no line is ever painted between a card that has
+      // moved and one that has not. The member's node index keeps the name `index` in both loops.
+      for (var i = 0; i < hand.length; i++) {
+        var index = hand[i];
+        var far = carried.get(index) || { x: 0, y: 0 };
+        far = { x: far.x + stepX / scale, y: far.y + stepY / scale };
+        carried.set(index, far);
+        var held = cardElement(index);
+        if (held) held.setAttribute("transform", "translate(" + drawable(far.x) + "," + drawable(far.y) + ")");
+      }
+      for (var j = 0; j < hand.length; j++) {
+        var index = hand[j];
+        var far = carried.get(index);
+        reflow(index);
+        shiftLoops(index, far);
+      }
       return;
     }
 
@@ -846,7 +1030,30 @@ internal static class CatalogGraphScript
 
   function stopDrag(event) {
     dragging = false;
-    if (moving) moving.classList.remove("moving");
+    // The band goes with the press that drew it (D3). A release that never passed the four pixels the
+    // click reads is not a band but a click: it claims nothing here, and the click's own empty-ground
+    // branch puts the selection down (D2). One that did travel writes the pick now, before the click
+    // arrives — and that click then returns on the band's own travel count, leaving the pick standing.
+    // A cancelled press is not a release the reader completed, so it claims nothing either; the band
+    // element and the classes below are still shed, because they belong to the press, not to the claim.
+    if (banding) {
+      if (event && event.type === "pointerup" && travelled > 4 && band) {
+        var edgeX = Number(band.getAttribute("x"));
+        var edgeY = Number(band.getAttribute("y"));
+        pickWithin(edgeX, edgeY,
+          edgeX + Number(band.getAttribute("width")), edgeY + Number(band.getAttribute("height")));
+      }
+      banding = false;
+      if (band && band.parentNode) band.parentNode.removeChild(band);
+      band = null;
+    }
+    // Every member of the hand sheds the moving class — clearing only the pressed card would leave a
+    // stale one on the rest. The hand itself keeps standing for the click and the double-click that
+    // follow this press, because what those release is the cards the press held (D4, D7).
+    for (var h = 0; h < hand.length; h++) {
+      var held = cardElement(hand[h]);
+      if (held) held.classList.remove("moving");
+    }
     moving = null;
     svg.classList.remove("dragging");
     if (event && event.pointerId !== undefined) {
@@ -865,6 +1072,13 @@ internal static class CatalogGraphScript
     var index = Number(card.getAttribute("data-n"));
     if (!carried.has(index)) return;
     event.preventDefault();
+    // What the press held is what is put back: a pick that travelled as several cards goes back in one
+    // pass, and a double-click on one of them does not release only that one and leave the rest of the
+    // group carried. The press keeps the hand standing past the pointerup, so the second click of a
+    // double-click that follows a group drag still finds it (D7). It is the hand and not the pick that
+    // decides here: a pick whose members went visible again after some other gesture never travelled,
+    // and releasing it card by card through this branch would be a different promise.
+    if (hand.length > 1) { releasePick(hand); return; }
     release(index);
   });
 
@@ -878,12 +1092,24 @@ internal static class CatalogGraphScript
     var supernode = target.closest ? target.closest("[data-g]") : null;
     if (supernode) { toggleGroup(Number(supernode.getAttribute("data-g"))); return; }
     var node = target.closest ? target.closest(".node") : null;
-    if (node) { focusNode(Number(node.getAttribute("data-n"))); return; }
+    if (node) {
+      var hit = Number(node.getAttribute("data-n"));
+      // Ctrl/Meta over a card is the per-card toggle, and the test lives inside this branch: a modifier
+      // held over a group box, an arrow or empty ground changes nothing there (§9.4), and no claim
+      // precedes the flip, so "add" means add rather than "add, then find it there and remove it" (D1).
+      if (event.ctrlKey || event.metaKey) togglePick(hit);
+      else { claimPick(hit); focusNode(hit); }
+      return;
+    }
     var edge = target.closest ? target.closest(".edge") : null;
     if (edge) { highlightEdge(Number(edge.getAttribute("data-e"))); return; }
     // A press on the empty canvas that went nowhere and named no card, no constraint and no collapsed
     // group is the reader asking for none of them. The picture used to keep the last table lit here,
-    // leaving the selection with no way back out of it short of choosing another table.
+    // leaving the selection with no way back out of it short of choosing another table. The pick is
+    // let go at this statement and not inside clearSelection(): highlightEdge reaches that function
+    // too, and the register path must leave the pick standing (D1).
+    picked.clear();
+    paintPick();
     clearSelection();
   });
 
@@ -896,6 +1122,19 @@ internal static class CatalogGraphScript
     if (!supernode) return;
     event.preventDefault();
     toggleGroup(Number(supernode.getAttribute("data-g")));
+  });
+
+  // Escape lets go of the pick alone: no card is put back, no panel is closed, nothing but the set and
+  // its classes is touched (D7). The listener goes on `document` because the svg holds no focus of its
+  // own — only a collapsed group's box carries a tabindex — so an svg-scoped listener would answer a
+  // reader who never tabbed to anything. The guard is for the search box: Chromium answers Escape
+  // inside it by clearing the field, and a keystroke aimed at the text must not drop the whole pick.
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    var field = event.target && event.target.tagName;
+    if (field === "INPUT" || field === "TEXTAREA" || field === "SELECT") return;
+    picked.clear();
+    paintPick();
   });
 
   function setChip(chip, on) {
@@ -1001,6 +1240,10 @@ internal static class CatalogGraphScript
   });
 
   applyChips();
+  // A page captured from a picked live DOM carries the `picked` class in its bytes; this opening pass
+  // takes it off every card, so a saved page and a copy opened in a browser both open with nothing
+  // claimed — the one part of a captured pick the copy must not keep (D6).
+  paintPick();
   // The document already draws every card where the reader left it — the places were handed back before it
   // was built and emitted as its own rectangles — so nothing arrives to be applied over it. A picture drawn
   // again after a re-read, a re-arrangement or the click that brings a cluster back stands where he left it

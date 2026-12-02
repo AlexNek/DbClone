@@ -51,17 +51,19 @@ main{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column}
 .hit{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;font:inherit;padding:3px 6px;border:0;border-radius:5px;background:none;cursor:pointer}
 .hit:hover,.hit:focus-visible{background:#eef4fc;outline:none}
 .hit span{color:var(--muted)}
-#pic{position:absolute;top:0;left:0;width:100%;height:100%;cursor:grab;touch-action:none}
+#pic{position:absolute;top:0;left:0;width:100%;height:100%;cursor:grab;touch-action:none;user-select:none}
 #pic.dragging{cursor:grabbing}
 .stage{position:relative;flex:1 1 auto;overflow:hidden;min-height:240px;background:#fff}
 #viewport text{font:12px/1 "Segoe UI",system-ui,sans-serif;fill:var(--ink)}
 .node rect{fill:#fff;stroke:#8b949e;stroke-width:1.2}
 .node.out rect{fill:#fffdf5;stroke-dasharray:4 3}
+.node.picked rect{stroke:var(--hot);stroke-width:1.6;fill:#f4f9ff}
 .node.hot rect{stroke:var(--hot);stroke-width:2.4;fill:#eaf3ff}
 .node .name{font-weight:600}
 .node .count{fill:var(--muted);font-size:11px}
 .node{cursor:move}
 .node.moving{opacity:.85}
+#viewport .marquee{fill:rgba(91,141,214,.10);stroke:#5b8dd6;stroke-width:1.2;stroke-dasharray:4 3;vector-effect:non-scaling-stroke;pointer-events:none}
 .edge{fill:none;stroke:#8b949e;stroke-width:1.3}
 .edge.out{stroke-dasharray:5 4;stroke:#b08850}
 .edge.hot{stroke:var(--hot)}

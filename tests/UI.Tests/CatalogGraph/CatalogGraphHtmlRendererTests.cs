@@ -220,10 +220,13 @@ public sealed class CatalogGraphHtmlRendererTests
         var rendered = Render(Chain(12));
 
         // Assert — a press on a card moves the card, a press on anything else still moves the picture.
+        // The transform write names the held card because feature 16 moved it inside the hand's loop
+        // (plan §7's single authorised substitution); it still states that a pressed card gains a
+        // translate.
         rendered.Document.Should()
             .Contain("moving = event.target.closest ? event.target.closest(\"#viewport .node\") : null;")
             .And.Contain("carried.set(index, far);")
-            .And.Contain("moving.setAttribute(\"transform\", \"translate(\" + drawable(far.x) + \",\" + drawable(far.y) + \")\");")
+            .And.Contain("held.setAttribute(\"transform\", \"translate(\" + drawable(far.x) + \",\" + drawable(far.y) + \")\");")
             .And.Contain("function reflow(index)");
 
         // A ring a table draws to itself has no second box to be routed between, so it is carried by
@@ -241,6 +244,268 @@ public sealed class CatalogGraphHtmlRendererTests
         // The bar and the pointer both say a card is a thing you may take hold of.
         rendered.Document.Should().Contain("drag a table to move it");
         rendered.Document.Should().Contain(".node{cursor:move}");
+    }
+
+    [Fact]
+    public void A_card_flips_in_and_out_of_the_pick_with_ctrl()
+    {
+        // Feature 16 D1: Ctrl+click tests the membership as it stands and adds the card or removes it —
+        // a flip-flop, never a clear-and-re-add — and the test sits inside the card branch, so a
+        // modifier held over a group's box, an arrow or the empty ground changes nothing there.
+        // The two statements bracketing that branch anchor the slice, because Between finds each
+        // anchor forward from the opening and excludes both; unbounded, the first event.ctrlKey in the
+        // script is the press handler's own read and the assertion would answer nothing. The press
+        // claims for a plain finger and claims nothing while the key is held, and the held press still
+        // resolves the hand through membership — the key suppresses the claim, never the hand.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — the card branch reads the modifier and reaches the toggle and the claim.
+        Between(document, "closest(\".node\")", "closest(\".edge\")")
+            .Should().Contain("event.ctrlKey").And.Contain("event.metaKey")
+            .And.Contain("togglePick(").And.Contain("claimPick(hit)");
+
+        // Assert — inside the click listener no modifier is read before the card is resolved:
+        // hoisted ahead of the resolutions, the branch would delete the three shipped gestures.
+        var click = Between(document, "svg.addEventListener(\"click\"", "svg.addEventListener(\"keydown\"");
+        click.IndexOf("closest(\".node\")").Should().BeGreaterThan(-1);
+        click.IndexOf("event.ctrlKey").Should().BeGreaterThan(click.IndexOf("closest(\".node\")"));
+
+        // Assert — the flip both ways, and the write lands before the focus, not after.
+        var toggle = Between(document, "function togglePick(index)", "function toggleGroup");
+        toggle.Should().Contain("picked.has(index)").And.Contain("picked.delete(index)")
+            .And.Contain("picked.add(index)");
+        toggle.IndexOf("paintPick();").Should().BeLessThan(toggle.IndexOf("focusNode(index);"));
+
+        // Assert — focus writes no pick, and claimPick owns the single-card claim the press now makes.
+        Between(document, "function focusNode(index)", "// The pick:")
+            .Should().NotContain("picked").And.NotContain("claimPick(");
+        Between(document, "function pressTargets", "svg.addEventListener(\"pointerdown\"")
+            .Should().Contain("event.ctrlKey").And.Contain("claimPick(index)")
+            .And.Contain("return [index];");
+    }
+
+    [Fact]
+    public void A_pick_of_one_is_put_down_like_a_selection()
+    {
+        // Feature 16 D1: the gesture that drops the set's last member leaves nothing lit — the same
+        // putting-down the click on empty ground performs. The pick is released at that fall-through
+        // statement and not inside clearSelection(), because the register path reaches that function
+        // too and has to leave the pick standing.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — an emptied set reaches the shipped clearing, after the rings are taken off.
+        var toggle = Between(document, "function togglePick(index)", "function toggleGroup");
+        toggle.Should().Contain("picked.size === 0").And.Contain("clearSelection()");
+        toggle.IndexOf("paintPick();").Should().BeLessThan(toggle.IndexOf("clearSelection()"));
+
+        // Assert — the empty-ground branch lets go of the pick beside the selection it already drops.
+        var click = Between(document, "svg.addEventListener(\"click\"", "svg.addEventListener(\"keydown\"");
+        click.IndexOf("picked.clear();").Should().BeGreaterThan(-1);
+        click.IndexOf("picked.clear();").Should().BeLessThan(click.IndexOf("clearSelection();"));
+
+        // Assert — and the shared clearing itself stays exactly what it was: no pick inside it.
+        Between(document, "function clearSelection()", "function highlightEdge")
+            .Should().NotContain("picked");
+    }
+
+    [Fact]
+    public void A_rectangle_selects_the_cards_it_covers()
+    {
+        // Feature 16 D2: a press with Shift over ground that holds no card, no collapsed group's box
+        // and no arrow draws the band instead of panning; the release claims what the rectangle
+        // covers, and nothing while it never passed the four pixels the click reads — the release is
+        // gated on the shipped counter, no flag exists. Covered means shown and not hidden, the pair,
+        // because a folded card answers the box lookup like a drawn one, and the pointer comes back
+        // through the camera, so a band at Fit and a band at 4x claim the same cards.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — the press guard is the key plus the three selectors the shipped press lacks.
+        var press = Between(document, "svg.addEventListener(\"pointerdown\"", "svg.addEventListener(\"pointermove\"");
+        press.Should().Contain("banding = !moving && event.shiftKey")
+            .And.Contain("closest(\"[data-g]\")").And.Contain("closest(\".edge\")");
+
+        // Assert — the conversion is the camera's own arithmetic.
+        Between(document, "function canvasPoint", "function pickWithin")
+            .Should().Contain("- shiftX").And.Contain("- shiftY").And.Contain("/ scale");
+
+        // Assert — the claim tests boxes, filters on the pair, and replaces the set.
+        var pick = Between(document, "function pickWithin", "svg.addEventListener(\"pointerdown\"");
+        pick.Should().Contain("cardBox(").And.Contain("shown(element2)").And.Contain("\"hidden\"")
+            .And.Contain("picked.clear();");
+
+        // Assert — under the threshold the release names no pick at all, and only a completed pointerup
+        // claims: the bound pointercancel sheds the band and the classes but writes nothing (W21).
+        var stop = Between(document, "function stopDrag", "svg.addEventListener(\"pointerup\"");
+        stop.Should().Contain("event.type === \"pointerup\"")
+            .And.Contain("travelled > 4").And.Contain("pickWithin(");
+    }
+
+    [Fact]
+    public void The_band_is_the_page_s_own_element()
+    {
+        // Feature 16 D3: the marquee is built in the viewport's own namespace, by reference — the
+        // served document ships no address and the fact at the top of this file says so — and never
+        // through the element() helper, which would create an HTML element that draws no SVG geometry
+        // and assign a className an SVG element keeps read-only under this script's strict mode. No
+        // writer emits the band: the rectangle is born on the first move and gone at the release, so
+        // the built document names it in the stylesheet and nowhere in the markup.
+        var rendered = Render(Chain(12));
+
+        // Assert — namespace by reference, attributes only, not the helper.
+        Between(rendered.Document, "if (banding) {", "if (moving) {")
+            .Should().Contain("createElementNS(view.namespaceURI, \"rect\")")
+            .And.Contain("setAttribute(\"class\", \"marquee\")")
+            .And.NotContain("element(\"rect\"");
+
+        // Assert — the page as served carries no band markup.
+        rendered.Document.Should().NotContain("<rect class=\"marquee\"");
+    }
+
+    [Fact]
+    public void A_group_drag_moves_every_picked_card_before_any_arrow_is_drawn()
+    {
+        // Feature 16 D4: the hand travels in two loops — every card gains its place first, then the
+        // arrows are drawn — because a line painted between a card that moved and one that stayed
+        // reads as a tear in the picture. A press on a card outside the pick is still today's
+        // one-card gesture: the hand resolves to that card alone.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — no reflow before the last transform is written, and both walk the hand.
+        var move = Between(document, "if (moving) {", "shiftX += stepX");
+        move.LastIndexOf("setAttribute(\"transform\"").Should().BeGreaterThan(-1);
+        move.LastIndexOf("setAttribute(\"transform\"").Should().BeLessThan(move.IndexOf("reflow(index);"));
+        move.IndexOf("carried.set(index, far);").Should().BeLessThan(move.IndexOf("reflow(index);"));
+        move.Should().Contain("i < hand.length").And.Contain("j < hand.length");
+
+        // Assert — the unpicked card under the finger is the whole hand.
+        Between(document, "function pressTargets", "svg.addEventListener(\"pointerdown\"")
+            .Should().Contain("return [index];");
+    }
+
+    [Fact]
+    public void An_invisible_card_is_never_carried()
+    {
+        // Feature 16 D4: a pick that holds a card a chip switched off, or a member folded into a
+        // collapsed group, drags only what the reader can see — the press-time filter re-applies the
+        // shipped shown/hidden pair to every member and not to the pressed card alone. What stays out
+        // of the hand keeps its place and returns to it like any other hidden card.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — the pair answers for each member.
+        Between(document, "function pressTargets", "svg.addEventListener(\"pointerdown\"")
+            .Should().Contain("nodes.forEach").And.Contain("shown(element2)")
+            .And.Contain("element2.classList.contains(\"hidden\")");
+
+        // Assert — and the shipped anchor read keeps its own pair exactly as it was.
+        document.Should().Contain(
+            "if (moving && (!shown(moving) || moving.classList.contains(\"hidden\"))) moving = null;");
+    }
+
+    [Fact]
+    public void A_group_is_put_back_in_one_pass()
+    {
+        // Feature 16 D7: the double-click releases what the press held — the whole hand in one pass,
+        // not the one card the pointer points at. Inside releasePick the order is the promise: every
+        // carried entry is gone before any edge resolves, and the card-wide reflows land before the
+        // routed restores, because a reflow after the restore would draw a restored line straight
+        // again. Each edge resolves through its target node's own list — an edge index handed to
+        // reflow would look up an unrelated card.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — three passes in the promised order, restoring only edges with neither end carried.
+        var pass = Between(document, "function releasePick(indexes)", "function showCard(index)");
+        pass.IndexOf("carried.delete(index);").Should().BeLessThan(pass.IndexOf("edgesOfNode.get(index)"));
+        pass.IndexOf("reflow(index);").Should().BeLessThan(pass.IndexOf("routed.get(edgeIndex)"));
+        pass.Should().Contain("if (carried.has(edge.c === index ? edge.p : edge.c)) return;")
+            .And.Contain("setEdge(edgeIndex, path, Number(at.x), Number(at.y));");
+
+        // Assert — the double-click branches on the hand, with today's guard still the first test it
+        // can act on, and never on the pick's size.
+        var dbl = Between(document, "svg.addEventListener(\"dblclick\"", "svg.addEventListener(\"click\"");
+        dbl.IndexOf("if (!carried.has(index)) return;").Should().BeGreaterThan(-1);
+        dbl.IndexOf("if (!carried.has(index)) return;").Should().BeLessThan(dbl.IndexOf("releasePick("));
+        dbl.Should().Contain("if (hand.length > 1) { releasePick(hand); return; }")
+            .And.NotContain("picked.size");
+    }
+
+    [Fact]
+    public void The_pick_lets_go_on_Escape()
+    {
+        // Feature 16 D7: Escape releases the pick and nothing else — no card is put back, no panel is
+        // closed — and it is heard on document, because the svg holds no focus of its own and an
+        // svg-scoped listener would answer a reader who never tabbed to anything. The guard is for
+        // the search box: Escape inside a form field clears that field, and a keystroke aimed at the
+        // text must not drop the whole pick.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — the listener is on document, clears only the set and its rings, and names neither
+        // of the two things it must not touch.
+        document.Should().Contain("document.addEventListener(\"keydown\"");
+        var escape = Between(document, "document.addEventListener(\"keydown\"", "function setChip");
+        escape.Should().Contain("event.key !== \"Escape\"")
+            .And.Contain("picked.clear();").And.Contain("paintPick();")
+            .And.Contain("INPUT");
+        escape.Should().NotContain("release(").And.NotContain("clearSelection(");
+    }
+
+    [Fact]
+    public void The_page_opens_with_nothing_picked()
+    {
+        // Feature 16 D6: a page handed out of the viewer is a serialisation of the live DOM, so the
+        // rings a captured pick wore would otherwise outlive it. paintPick clears by walking every
+        // card and not the set's members — on an opened copy the members are exactly the ones the
+        // bytes claim — and its last call in the script is the init pass, after every writer's body
+        // and after the last applyChips();, so a captured page opens with nothing claimed.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — the clearing half walks the cards.
+        Between(document, "function paintPick()", "function claimPick").Should().Contain("nodes.forEach");
+
+        // Assert — the init call is the script's last word on both.
+        document.LastIndexOf("applyChips();").Should().BeLessThan(document.LastIndexOf("paintPick();"));
+    }
+
+    [Fact]
+    public void The_pick_is_visible_and_is_not_the_focus()
+    {
+        // Feature 16 D5: the pick's ring is the quieter of the two, and the selectors are equal
+        // specificity, so the stylesheet's own order is the only thing that keeps the focused card —
+        // the one the panel describes — the loud one. The band keeps its weight under zoom and never
+        // steals a pointer from the cards it covers. The selectors reach the rect the way the hot
+        // rule does, because a declaration on the group would lose to the child painted directly.
+        var rendered = Render(Chain(12));
+        var document = rendered.Document;
+
+        // Assert — both rules ship with their selectors, and the order is the promise.
+        document.Should().Contain(".node.picked rect{stroke:var(--hot);stroke-width:1.6;fill:#f4f9ff}")
+            .And.Contain(".node.hot rect{stroke:var(--hot);stroke-width:2.4;fill:#eaf3ff}")
+            .And.Contain("#viewport .marquee");
+        document.IndexOf(".node.picked rect").Should().BeLessThan(document.IndexOf(".node.hot rect"));
+
+        // Assert — the band carries its zoom-invariant line and its pass-through pointer.
+        document.Should().Contain("vector-effect:non-scaling-stroke")
+            .And.Contain("pointer-events:none");
+    }
+
+    [Fact]
+    public void The_help_line_states_the_new_gestures()
+    {
+        // Feature 16 D8: the bar under the zoom buttons speaks the gestures the script answers, in
+        // the same change that ships them — and keeps promising the ones that were already there.
+        var rendered = Render(Chain(12));
+
+        rendered.Document.Should().Contain("ctrl-click or shift-drag to pick several")
+            .And.Contain("drag a table to move it")
+            .And.Contain("drag the background to pan")
+            .And.Contain("click it to deselect");
     }
 
     [Fact]
