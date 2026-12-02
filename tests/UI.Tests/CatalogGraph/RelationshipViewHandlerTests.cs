@@ -292,21 +292,42 @@ public sealed class RelationshipViewHandlerTests : IDisposable
     }
 
     [Fact]
-    public async Task The_refresh_a_presenter_is_given_ReadsTheOriginAgain()
+    public async Task The_re_read_a_presenter_is_given_ReadsTheOriginAgain()
     {
-        // Arrange — a window offers Refresh; it re-runs the delegate the handler supplied (D6).
+        // Arrange — a window offers Re-read; it re-runs the delegate the handler supplied (D3, D6).
         var catalog = CreateCatalog();
         Reading(View());
         var sut = CreateHandler();
 
         // Act
         await sut.ShowCatalogAsync(catalog, new WorkflowState());
-        _presenter.Refresh.Should().NotBeNull();
-        var again = await _presenter.Refresh!(CancellationToken.None);
+        _presenter.ReRead.Should().NotBeNull();
+        var again = await _presenter.ReRead!(Standing(), CancellationToken.None);
 
         // Assert
         again.Origin.Label.Should().Be("fixture");
         await _graph.Received(2).ReadCatalogAsync(catalog, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task The_re_read_a_presenter_is_given_StatesTheSelectionTheReaderIsLookingAt()
+    {
+        // Arrange — a cluster is switched off on screen and the reader presses Re-read. The document built
+        // from the second read has to state the same screen: built with no chips, it used to switch the
+        // hidden cluster back on behind the window's own record (D3, refactor 22 W5).
+        var catalog = CreateCatalog();
+        Reading(TwoSchemas());
+        var sut = CreateHandler();
+        await sut.ShowCatalogAsync(catalog, new WorkflowState());
+
+        // Act
+        var again = await _presenter.ReRead!(Standing(1), CancellationToken.None);
+
+        // Assert — the island states the page's chips, the bar shows the cluster off, and the card it hides is
+        // still carried by the document (D1).
+        again.Html.Should().Contain("\"off\":[1]");
+        again.Html.Should().Contain("aria-pressed=\"false\">staging</button>");
+        again.Html.Should().Contain("staging.imports</text>");
     }
 
     [Fact]
@@ -321,12 +342,15 @@ public sealed class RelationshipViewHandlerTests : IDisposable
         // Act
         await sut.ShowCatalogAsync(catalog, new WorkflowState());
         _presenter.Redraw.Should().NotBeNull();
-        var stagingOff = _presenter.Redraw!(new HashSet<int> { 1 });
+        var stagingOff = _presenter.Redraw!(Standing(1)).OrThrow();
 
-        // Assert — the bar's second schema chip is the one switched off, so the picture holds only the
-        // schema that is on — while the count line still states the catalog's own totals.
-        stagingOff.Html.Should().Contain(">orders</text>").And.NotContain("imports");
-        stagingOff.Html.Should().Contain("\"tables\":3").And.Contain("aria-pressed=\"false\">staging</button>");
+        // Assert — every document carries the whole catalog: the bar's second schema chip is switched off, so
+        // the staging card is emitted already off rather than left out, the two tables that stay on screen
+        // keep the compact places the arrangement gave them (T28), and the count line still states the
+        // catalog's own totals (refactor 23, D1, E1).
+        stagingOff.Html.Should().Contain("public.orders</text>").And.Contain("staging.imports</text>");
+        stagingOff.Html.Should().Contain("aria-pressed=\"false\">staging</button>");
+        stagingOff.Html.Should().Contain("\"tables\":3").And.Contain("\"off\":[1]");
         await _graph.Received(1).ReadCatalogAsync(catalog, Arg.Any<CancellationToken>());
     }
 
@@ -467,6 +491,13 @@ public sealed class RelationshipViewHandlerTests : IDisposable
             .Live("testdb", "test.example.com:5432/testdb")
             .Build();
 
+    /// <summary>
+    /// The statement a page hands back for a re-read or a redraw: nothing placed by a hand, with these
+    /// clusters switched off (refactor 23, D1).
+    /// </summary>
+    private static GraphPlacement Standing(params int[] offChips) =>
+        GraphPlacement.Empty with { ScreenChips = offChips.ToHashSet() };
+
     private static RelationshipColumnView Column(
         string name,
         string logicalType,
@@ -513,9 +544,9 @@ public sealed class RelationshipViewHandlerTests : IDisposable
 
         internal List<RelationshipNotice> Notices { get; } = [];
 
-        internal Func<CancellationToken, Task<RelationshipDocument>>? Refresh { get; private set; }
+        internal Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? ReRead { get; private set; }
 
-        internal Func<IReadOnlySet<int>, RelationshipDocument>? Redraw { get; private set; }
+        internal Func<GraphPlacement, RelationshipDocumentResult>? Redraw { get; private set; }
 
         internal Exception? Failure { get; init; }
 
@@ -533,14 +564,14 @@ public sealed class RelationshipViewHandlerTests : IDisposable
 
         public Task PresentAsync(
             RelationshipDocument document,
-            Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-            Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+            Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+            Func<GraphPlacement, RelationshipDocumentResult>? redraw,
             CancellationToken ct)
         {
             if (Failure is not null) throw Failure;
 
             Presented.Add(document);
-            Refresh = refresh;
+            ReRead = reRead;
             Redraw = redraw;
 
             return Task.CompletedTask;

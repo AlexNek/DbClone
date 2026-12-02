@@ -33,10 +33,14 @@ internal static class CatalogGraphScript
   var cardOf = new Map();
   data.nodes.forEach(function (card) { cardOf.set(card.i, card); });
 
-  // The selection the picture was drawn for: the host leaves the tables of a switched-off cluster
-  // out of the picture and out of the layout, so the cards that remain are arranged for the picture
-  // the reader is looking at (T28).
-  var offChips = new Set(data.off || []);
+  // What the reader left switched off, read off the bar the document prints rather than off the
+  // island's record of the selection the arrangement was drawn for: a page handed out of the viewer
+  // states the screen it was showing, and the screen is what has to reopen (D7, E3). On a page built
+  // for a selection the two sources agree, because the bar is printed from that same selection.
+  var offChips = new Set();
+  Array.prototype.forEach.call(document.querySelectorAll("#chips .chip:not(.on)"), function (chip) {
+    offChips.add(Number(chip.getAttribute("data-c")));
+  });
   var focus = -1;
   var direction = "both";
 
@@ -688,6 +692,23 @@ internal static class CatalogGraphScript
     return { s: scale, x: shiftX, y: shiftY };
   };
 
+  // Every card this drawing holds, stated by the table it is and by the place it is painted — the
+  // rectangle this document gave the card plus the distance the hand moved it, which is what survives a
+  // drawing that moved the rectangle underneath (D3, E2). A card a chip hides is stated exactly like a
+  // card on screen, because the document carries it too: the place the reader last saw is the place the
+  // next picture is drawn at (refactor 23, D1). The viewer reads this before it serves a document again,
+  // so the places travel through the host and not through a message.
+  window.dbclonePlacement = function () {
+    var cards = [];
+    nodes.forEach(function (card) {
+      var index = Number(card.getAttribute("data-n"));
+      var box = cardBox(index);
+      var named = cardOf.get(index);
+      if (box && named) cards.push([named.id, drawable(box.left), drawable(box.top)]);
+    });
+    return { cards: cards };
+  };
+
   function zoomAround(factor, clientX, clientY) {
     taken = true;
     var box = svg.getBoundingClientRect();
@@ -882,11 +903,16 @@ internal static class CatalogGraphScript
     chip.setAttribute("aria-pressed", on ? "true" : "false");
     var index = Number(chip.getAttribute("data-c"));
     if (on) offChips.delete(index); else offChips.add(index);
+    // The selection is stated from the one place it changes, so the window's record follows whatever
+    // gesture moved it — a click on the bar or a search that had to reveal a card behind a chip (W5).
+    // Stating it is not asking for a picture: a chip is a display state, and the cards the document
+    // holds stay exactly where they stand (D1).
+    requestRedraw();
   }
 
-  // The picture is drawn again for the clusters that are on: the host re-lays it out, because a
-  // lattice sized for the tables this chip hides is what leaves a hole where they used to stand.
-  // A copy opened outside the viewer has no host, and keeps the class toggle it always had.
+  // The host needs to know which clusters the reader switched off, so it can say so on the bar of the
+  // next document and keep the counts honest; it is not asked for a picture. A copy opened outside the
+  // viewer has no host and states nothing, which is why hiding works there unchanged.
   var host = window.chrome && window.chrome.webview;
   var redraw = 0;
 
@@ -898,6 +924,17 @@ internal static class CatalogGraphScript
     }, 250);
   }
 
+  // Whether the reader left the screen stating a different selection from the one the document was built
+  // for. A copy handed out of the viewer has to say what the screen says, so the viewer asks this before
+  // it decides whether the page on screen is worth taking instead of the document as it was written (D7).
+  var paintedOff = Array.from(offChips).sort(function (a, b) { return a - b; }).join(",");
+  window.dbcloneSelectionChanged = function () {
+    return Array.from(offChips).sort(function (a, b) { return a - b; }).join(",") !== paintedOff;
+  };
+
+  // The cluster the chip names is hidden on the page and nowhere else: the picture is not drawn again
+  // for it, because the cards the reader placed are the picture's own work and a hide says nothing
+  // about where a table should stand. A copy opened outside the viewer behaved this way all along.
   document.getElementById("chips").addEventListener("click", function (event) {
     var chip = event.target.closest(".chip");
     if (!chip) return;
@@ -909,7 +946,6 @@ internal static class CatalogGraphScript
       setChip(chip, !chip.classList.contains("on"));
     }
     applyChips();
-    requestRedraw();
   });
 
   document.getElementById("query").addEventListener("input", function (event) {
@@ -965,6 +1001,10 @@ internal static class CatalogGraphScript
   });
 
   applyChips();
+  // The document already draws every card where the reader left it — the places were handed back before it
+  // was built and emitted as its own rectangles — so nothing arrives to be applied over it. A picture drawn
+  // again after a re-read, a re-arrangement or the click that brings a cluster back stands where he left it
+  // and is not re-arranged under him (refactor 23, D1, D2).
   // The document opens at its own size with the picture placed in the stage, not on the canvas origin:
   // the picture is laid out across a canvas many screens wide, so the corner it used to open on was
   // empty canvas and no table at all. Fitting on open would answer with a thumbnail of a large

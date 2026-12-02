@@ -32,17 +32,21 @@ internal sealed class CatalogGraphHtmlRenderer
 {
     /// <summary>Writes the whole document.</summary>
     /// <param name="view">The origin as read back, for the facts the graph itself does not carry.</param>
-    /// <param name="model">The analyzed graph.</param>
-    /// <param name="layout">The computed picture.</param>
+    /// <param name="model">
+    /// The graph the document states: every table the catalog holds, whether the reader left a cluster
+    /// switched off or not, so the header, the workspace, the register and the island all answer to one
+    /// catalog (refactor 23, D1, §4).
+    /// </param>
+    /// <param name="layout">The computed picture, covering every card <paramref name="model"/> states.</param>
     /// <param name="generatedAt">When the file was written, passed in so the document stays a function of its arguments.</param>
     /// <param name="whole">
-    /// The analyzed whole catalog when <paramref name="model"/> is the picture of a switched-off
-    /// selection: the chip bar and the totals are stated from it, so the reader keeps every cluster to
-    /// switch back on. <see langword="null"/> when the picture is the whole catalog.
+    /// The analyzed whole catalog: the numbering the cards claim in and the set of chips that are switches,
+    /// which is what the bar prints from. It is the same graph <paramref name="model"/> is today, and it
+    /// stays a separate argument because the bar and the picture are not allowed to disagree.
     /// </param>
     /// <param name="offChips">
-    /// The chips the reader switched off, which the bar prints as off so the document states the
-    /// selection it was drawn for. <see langword="null"/> when nothing is switched off.
+    /// The chips the reader switched off, which the bar prints as off so the document opens on the screen
+    /// he was looking at. <see langword="null"/> when nothing is switched off.
     /// </param>
     /// <returns>The document, as text.</returns>
     public string Render(
@@ -69,7 +73,7 @@ internal sealed class CatalogGraphHtmlRenderer
 
         new GraphPageHeaderWriter(view, model, generatedAt).WriteTo(html);
         new GraphClusterBarWriter(bar, off).WriteTo(html);
-        new GraphWorkspaceWriter(model, new GraphPictureWriter(model, layout, Claims(model, off))).WriteTo(html);
+        new GraphWorkspaceWriter(model, new GraphPictureWriter(model, layout, bar)).WriteTo(html);
         new GraphRegisterWriter(model).WriteTo(html);
         new GraphIslandWriter(view, model, bar, off).WriteTo(html);
         WriteScript(html);
@@ -80,17 +84,6 @@ internal sealed class CatalogGraphHtmlRenderer
 
     /// <summary>The selection a whole-catalog picture is drawn for: no chip is switched off.</summary>
     private static readonly HashSet<int> NoChips = [];
-
-    /// <summary>What a picture drawn for a selection prints as its cards' claims: nothing.</summary>
-    private static readonly Dictionary<int, IReadOnlyList<int>> NoClaims = [];
-
-    /// <summary>
-    /// The claims the cards carry. A picture drawn for a selection already holds only the clusters that
-    /// are on, so its cards claim nothing: the script's own filter then leaves every card standing
-    /// instead of hiding a table twice, and the bar's chips keep the whole catalog's numbers (T28).
-    /// </summary>
-    private static IReadOnlyDictionary<int, IReadOnlyList<int>> Claims(CatalogGraphModel model, IReadOnlySet<int> off) =>
-        off.Count == 0 ? model.ChipIndexesByNode : NoClaims;
 
     private static void WriteHead(StringBuilder html, RelationshipGraphView view)
     {

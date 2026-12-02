@@ -131,24 +131,60 @@ public sealed class GraphRenderedDocumentTests
             [Edge(0, 0, 0, "M 900 900 C 900 860 940 860 940 900", shift: "translate(-860,-860)")]);
         GraphRenderedDocument.Parse(page).HiddenLoops.Should().Be(0);
     }
-    private static string Card(int index, double x, double y, bool away = false, double width = 100, string shift = "")
+    [Fact]
+    public void A_card_the_chip_hid_and_a_card_the_reader_carried_are_measured_as_the_page_paints_them()
+    {
+        // The reader switched one cluster off and carried another card across the picture. A replay is
+        // scored on the page as it stands: the hidden card blocks nothing a stroke passes over, and the
+        // carried one blocks whatever now stands where he put it — a read of the written rectangles alone
+        // would score a replay on a picture the reader is not looking at.
+        var page = Page(
+            [Card(0, 0, 0), Card(1, 400, 0), Card(2, 200, 0, off: true), Card(3, 200, 300, shift: "translate(0,-300)")],
+            [Edge(0, 0, 1, "M 100 20 L 400 20"), Edge(1, 0, 1, "M 100 30 L 400 30", off: true)]);
+        var document = GraphRenderedDocument.Parse(page);
+        document.PaintedCards.Should().Be(3);
+        document.PaintedRelations.Should().Be(1);
+        document.HiddenRelations.Should().Be(1);
+        document.DistinctOccludingCards.Should().Be(1);
+    }
+    [Fact]
+    public void Arrow_ends_are_counted_on_the_border_a_carried_card_now_presents()
+    {
+        // A card carried across the picture takes its arrows with them, redrawn to the border it now
+        // stands at. Two ends a hand move brought one pixel apart are one merged mark; the cluster the
+        // reader left switched off states nothing about them.
+        var page = Page(
+            [Card(0, 0, 0, shift: "translate(400,0)"), Card(1, 400, 300), Card(2, 900, 0, off: true), Card(3, 900, 300)],
+            [Edge(0, 1, 0, "M 450 300 L 440 40"), Edge(1, 3, 0, "M 950 300 L 441 40")]);
+        var document = GraphRenderedDocument.Parse(page);
+        document.MergedPortMarks.Should().Be(1);
+        document.HiddenRelations.Should().Be(0);
+    }
+    private static string Card(
+        int index,
+        double x,
+        double y,
+        bool away = false,
+        double width = 100,
+        string shift = "",
+        bool off = false)
     {
         var carried = shift.Length == 0 ? string.Empty : $" transform=\"{shift}\"";
         return string.Create(CultureInfo.InvariantCulture,
-            $"""<g class="node cap{(away ? " away" : string.Empty)}" data-n="{index}"{carried}><title>t</title><rect x="{x}" y="{y}" width="{width}" height="40" rx="7"/></g>""");
+            $"""<g class="node cap{(away ? " away" : string.Empty)}{(off ? " off" : string.Empty)}" data-n="{index}"{carried}><title>t</title><rect x="{x}" y="{y}" width="{width}" height="40" rx="7"/></g>""");
     }
-    private static (int Index, int Child, int Parent, string D, bool Away, string Shift) Edge(
-        int index, int child, int parent, string d, bool away = false, string shift = "") =>
-        (index, child, parent, d, away, shift);
+    private static (int Index, int Child, int Parent, string D, bool Away, string Shift, bool Off) Edge(
+        int index, int child, int parent, string d, bool away = false, string shift = "", bool off = false) =>
+        (index, child, parent, d, away, shift, off);
     private static string Page(
         string[] cards,
-        (int Index, int Child, int Parent, string D, bool Away, string Shift)[] edges,
+        (int Index, int Child, int Parent, string D, bool Away, string Shift, bool Off)[] edges,
         (int Edge, double X, double Y, string Text)[]? labels = null)
     {
         var html = new StringBuilder("<g class=\"edges\">");
-        foreach (var (index, _, _, d, away, shift) in edges)
+        foreach (var (index, _, _, d, away, shift, off) in edges)
         {
-            var cls = away ? "edge away" : "edge";
+            var cls = off ? "edge off" : away ? "edge away" : "edge";
             var carried = shift.Length == 0 ? string.Empty : $" transform=\"{shift}\"";
             html.Append(CultureInfo.InvariantCulture, $"<path class=\"{cls}\" data-e=\"{index}\" d=\"{d}\"{carried}/>");
             html.Append(CultureInfo.InvariantCulture, $"<path class=\"{cls} pick\" data-e=\"{index}\" d=\"{d}\"{carried}/>");

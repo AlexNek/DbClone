@@ -23,7 +23,9 @@
         <!--  The title names the origin, so the toolbar makes clear which database is on screen (D6)  -->
         <ui:TitleBar x:Name="Bar" Grid.Row="0" Title="Relationship view" />
 
-        <!--  Three explicit actions: re-read the origin, hand the document to the browser, keep a copy  -->
+        <!--  Four explicit actions: re-read the origin, arrange the picture again for what is on screen, hand
+               the document to the browser, keep a copy. A chip hides on the page alone, so the action that
+               closes the hole it leaves is the reader's to ask for (D2).  -->
         <Border
             Grid.Row="1"
             Padding="12,8"
@@ -32,10 +34,17 @@
             BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal">
                 <ui:Button
-                    x:Name="RefreshButton"
+                    x:Name="ReReadButton"
                     Margin="0,0,4,0"
-                    Click="OnRefreshClick"
-                    Content="Refresh"
+                    Click="OnReReadClick"
+                    Content="Re-read"
+                    Style="{StaticResource CommandBarButtonStyle}" />
+                <ui:Button
+                    x:Name="ReArrangeButton"
+                    Margin="0,0,4,0"
+                    Click="OnReArrangeClick"
+                    Content="Re-arrange"
+                    IsEnabled="False"
                     Style="{StaticResource CommandBarButtonStyle}" />
                 <ui:Button
                     Margin="0,0,4,0"

@@ -13,7 +13,10 @@ namespace DbClone.UI.Services.GraphHtml;
 /// <remarks>
 /// <para>
 /// This writer makes no layout decision. A route arrives as points and a card arrives as a placed
-/// rectangle with the two lines it prints already measured.
+/// rectangle with the two lines it prints already measured — and both arrive numbered for the whole
+/// catalog this writer states, because <see cref="GraphStandingLayout"/> widened the arrangement to that
+/// numbering before the document was built. Reading one placement per card by its own index is therefore
+/// the whole picture and not a slice of it (refactor 23, D1, E8).
 /// </para>
 /// <para>
 /// The columns a constraint joins are never printed on the picture. They are written into the document
@@ -23,8 +26,14 @@ namespace DbClone.UI.Services.GraphHtml;
 /// <para>
 /// A collapsed group's members are written and then hidden by class, never omitted: expanding a
 /// supernode changes what is displayed, never what the document knows (FR16, D7). A chip is answered the
-/// other way: the cluster it switches off takes its tables with it, and the picture is built again for
-/// the tables that remain, so nothing is left standing around a hole (T28).
+/// same way — the cluster it switches off keeps its tables in the document and is switched off with them,
+/// while the arrangement the remaining cards are drawn from leaves the hidden ones out of its lattice, so
+/// nothing is left standing around a hole (T28 kept, refactor 23 D1).
+/// </para>
+/// <para>
+/// The cards state the chips that claim them in the whole catalog's numbering, and so does the bar: one
+/// numbering runs through the bar, the island and the cards, and which of the claims are switches is
+/// decided against the bar's own model, because the two writers must not disagree (plan D1, E7).
 /// </para>
 /// <para>
 /// An arrow is written with the <c>away</c> class when one of the two tables it joins is not drawn:
@@ -44,25 +53,26 @@ internal sealed class GraphPictureWriter
     private readonly GraphOriginWords _words;
 
     /// <summary>Creates the writer for one document.</summary>
-    /// <param name="model">The analyzed graph.</param>
-    /// <param name="layout">The computed coordinates.</param>
-    /// <param name="claims">
-    /// What each card prints as the chips that claim it; the model's own claims when
-    /// <see langword="null"/>. A picture drawn for a selection passes none, because it is already the
-    /// selection and the script's filter must leave its cards alone (T28).
+    /// <param name="model">The analyzed graph the document states: every table the catalog holds.</param>
+    /// <param name="layout">The computed picture, one placement and one route per card of that graph.</param>
+    /// <param name="whole">
+    /// The analyzed whole catalog: the numbering the cards claim in and the set of chips that are switches
+    /// are stated from it, exactly as the bar states them. <see langword="null"/> takes the picture's own
+    /// model as that catalog, which is what a whole-catalog picture is drawn from anyway.
     /// </param>
     public GraphPictureWriter(
         CatalogGraphModel model,
         CatalogGraphLayout layout,
-        IReadOnlyDictionary<int, IReadOnlyList<int>>? claims = null)
+        CatalogGraphModel? whole = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(layout);
 
+        var bar = whole ?? model;
         _model = model;
         _layout = layout;
-        _claims = claims ?? model.ChipIndexesByNode;
-        _switches = new ClusterSwitchSet(model);
+        _claims = Claims(model, bar);
+        _switches = new ClusterSwitchSet(bar);
         _drawn = Drawn();
         _words = GraphOriginWords.For(model.Origin.Kind);
     }
@@ -281,6 +291,33 @@ internal sealed class GraphPictureWriter
                 .Append("\" text-anchor=\"middle\">").Append(GraphHtmlText.Escape(group.Label)).Append("</text>\n");
             html.Append("</g>\n");
         }
+    }
+
+    /// <summary>
+    /// The chips every card states, numbered as the bar and the island number them. A picture drawn for a
+    /// selection re-numbers its own chips, so a claim is carried across the two numberings by the identity
+    /// the model already keeps — the card at drawn index <c>i</c> names a table, and that table's reference
+    /// names the whole catalog's node — never by position (plan D1, E7). The result stays keyed by the
+    /// drawn index, because that is what the card prints as <c>data-n</c>.
+    /// </summary>
+    private static IReadOnlyDictionary<int, IReadOnlyList<int>> Claims(CatalogGraphModel model, CatalogGraphModel whole)
+    {
+        if (ReferenceEquals(model, whole))
+        {
+            return model.ChipIndexesByNode;
+        }
+
+        var claims = new Dictionary<int, IReadOnlyList<int>>(model.Nodes.Count);
+        foreach (var node in model.Nodes)
+        {
+            if (whole.NodeIndexesById.TryGetValue(node.Id, out var drawn)
+                && whole.ChipIndexesByNode.TryGetValue(drawn, out var chips))
+            {
+                claims[node.Index] = chips;
+            }
+        }
+
+        return claims;
     }
 
     private string Claims(int nodeIndex) =>

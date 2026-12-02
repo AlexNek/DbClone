@@ -19,7 +19,9 @@ namespace DbClone.UI.Services.GraphHtml;
 /// </para>
 /// <para>
 /// Entries are addressed by node index, never by name, so the script never has to trust or match a
-/// string the catalog supplied (D3, FR4b).
+/// string the catalog supplied (D3, FR4b). The node's own catalog reference travels beside it as the one
+/// thing that names the same table in two drawings of the same catalog: the script carries it as an
+/// opaque value for the reader's placed cards and never reads a word out of it (refactor 22, D3).
 /// </para>
 /// </remarks>
 internal sealed class GraphIslandWriter
@@ -80,8 +82,9 @@ internal sealed class GraphIslandWriter
             // They travel with the island so the script never states a word of its own (D12).
             rowsNote = _words.RowsNote,
             outsideNote = _words.OutsideNote,
-            // The chips the picture was drawn without, so the bar opens on the same selection the
-            // cards were arranged for and a saved copy states it too.
+            // The chips the picture was drawn without. The bar seeds itself from its own markup, so nothing in
+            // the page reads this field: it is the record of the selection a document was built for, and it
+            // travels with a saved copy because a captured page is never edited (D7).
             off = _offChips.Order().ToArray(),
             nodes = NodeRows(),
             edges = EdgeRows(),
@@ -99,6 +102,9 @@ internal sealed class GraphIslandWriter
         [.. _model.Nodes.Select(node => new
         {
             i = node.Index,
+            // The reference the catalog itself keys the table by — the key a hand move is remembered by,
+            // because it survives a redraw while an index, a name or a schema does not (D3, FR4b/T18).
+            id = node.Id,
             name = node.DisplayName,
             schema = node.Schema,
             cap = node.IsCaptured,

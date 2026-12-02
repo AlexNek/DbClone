@@ -295,11 +295,31 @@ internal static class GraphPortAssigner
         }
 
         // The spread may carry the band past an end of the border. It is moved back inside as a whole rather
-        // than every port clamped on its own, which would bring two ports onto one place and cost a step.
-        var shift = wanted[^1] > high ? high - wanted[^1] : wanted[0] < low ? low - wanted[0] : 0.0;
+        // than every port clamped on its own, which would bring two ports onto one place and cost a step. One
+        // move only answers a band that fits: peers clustered beyond one end spread the band wider than the
+        // border, and a single shift then saves the end it was measured against and lets the other stand past
+        // its corner, on the border's line but off its length. Such a band is dealt evenly over the border,
+        // which keeps every port inside it and every port apart from its neighbours.
+        if (wanted.Length > 1 && (wanted[^1] - wanted[0]) > (high - low))
+        {
+            var share = (high - low) / (wanted.Length - 1);
+            for (var at = 0; at < wanted.Length; at++)
+            {
+                wanted[at] = low + (at * share);
+            }
+        }
+        else
+        {
+            var shift = wanted[^1] > high ? high - wanted[^1] : wanted[0] < low ? low - wanted[0] : 0.0;
+            for (var at = 0; at < wanted.Length; at++)
+            {
+                wanted[at] += shift;
+            }
+        }
+
         for (var at = 0; at < wanted.Length; at++)
         {
-            wanted[at] += shift - origin;
+            wanted[at] -= origin;
         }
 
         return wanted;

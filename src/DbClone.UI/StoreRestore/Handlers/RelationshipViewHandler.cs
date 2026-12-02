@@ -217,7 +217,7 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
             // origin is still being read.
             await AnnounceAsync(Arranging(opening.Origin), cancellationToken).ConfigureAwait(false);
 
-            await DrawAsync(view, Refresh(read, state), Redraw(), state, cancellationToken).ConfigureAwait(false);
+            await DrawAsync(view, ReRead(read, state), Redraw(), state, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -233,14 +233,14 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
     /// out — the read notice has already been replaced, because reading and arranging are two waits.
     /// </summary>
     /// <param name="view">The graph to draw.</param>
-    /// <param name="refresh">How the presenter re-reads the origin.</param>
-    /// <param name="redraw">How the presenter draws the held origin for another selection.</param>
+    /// <param name="reRead">How the presenter re-reads the origin and draws it again where the reader's cards stand.</param>
+    /// <param name="redraw">How the presenter draws the held origin again for the places the screen holds.</param>
     /// <param name="state">The state the run reports into.</param>
     /// <param name="cancellationToken">The caller's cancellation token.</param>
     private async Task DrawAsync(
         RelationshipGraphView view,
-        Func<CancellationToken, Task<RelationshipDocument>> refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument> redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>> reRead,
+        Func<GraphPlacement, RelationshipDocumentResult> redraw,
         WorkflowState state,
         CancellationToken cancellationToken)
     {
@@ -259,7 +259,7 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
             return;
         }
 
-        await PresentBuiltAsync(view, document, built, refresh, redraw, state, cancellationToken).ConfigureAwait(false);
+        await PresentBuiltAsync(view, document, built, reRead, redraw, state, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -271,8 +271,8 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
         RelationshipGraphView view,
         RelationshipDocument document,
         RelationshipDocumentResult built,
-        Func<CancellationToken, Task<RelationshipDocument>> refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument> redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>> reRead,
+        Func<GraphPlacement, RelationshipDocumentResult> redraw,
         WorkflowState state,
         CancellationToken cancellationToken)
     {
@@ -288,7 +288,7 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
 
         ReportArrangement(built);
 
-        await PresentAsync(view, document, refresh, redraw, state, cancellationToken).ConfigureAwait(false);
+        await PresentAsync(view, document, reRead, redraw, state, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -322,8 +322,8 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
     private async Task<bool> PresentAsync(
         RelationshipGraphView view,
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>> refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument> redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>> reRead,
+        Func<GraphPlacement, RelationshipDocumentResult> redraw,
         WorkflowState state,
         CancellationToken cancellationToken)
     {
@@ -331,7 +331,7 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
         try
         {
             await _presenter
-                .PresentAsync(document, refresh, redraw, cancellationToken)
+                .PresentAsync(document, reRead, redraw, cancellationToken)
                 .ConfigureAwait(false);
 
             return true;
@@ -427,14 +427,15 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
     }
 
     /// <summary>
-    /// The refresh a presenter offers: the same read and the same report, so a refreshed document says
-    /// what the first one said. A failure travels to the presenter, which is the only party that can say
-    /// so beside the document it could not replace.
+    /// The re-read a presenter offers: the same read and the same report, so a re-read document says what the
+    /// first one said, and drawn with the places and the selection the reader's picture holds — a re-read reads
+    /// facts and re-places nothing (refactor 23, D3). A failure travels to the presenter, which is the only
+    /// party that can say so beside the document it could not replace.
     /// </summary>
-    private Func<CancellationToken, Task<RelationshipDocument>> Refresh(
+    private Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>> ReRead(
         Func<CancellationToken, Task<RelationshipGraphView>> read,
         WorkflowState state) =>
-        async token =>
+        async (standing, token) =>
             {
                 var view = await read(token).ConfigureAwait(false);
                 Report(view, state);
@@ -442,8 +443,10 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
                 _presented = view;
 
                 // The presenter delegate carries a failure by throwing it, so the sentence the presenter
-                // prints beside the document it could not replace is the arrangement's own.
-                var built = _builder.Build(view, token);
+                // prints beside the document it could not replace is the arrangement's own. The reader's own
+                // picture owns the place of every card it holds; an arrived table is the only one the
+                // arrangement stands (D3).
+                var built = _builder.Build(view, standing, EStandingPlaces.Picture, token);
                 if (built.IsDegraded)
                 {
                     WarnDegraded(state);
@@ -460,20 +463,25 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
             };
 
     /// <summary>
-    /// The redraw a presenter offers: the same catalog arranged again for another cluster selection.
-    /// Nothing is read a second time — a chip changes what the picture draws, never what the origin
-    /// holds — and the tables that are not shown take no room in the arrangement (T28).
+    /// The redraw a presenter offers: the same catalog arranged again around the clusters the screen states
+    /// are off, and drawn with the place every card it holds is painted at, so a cluster the reader hid comes
+    /// back where he last saw it (refactor 23, D1). Nothing is read a second time — a chip changes what the
+    /// picture draws, never what the origin holds — and the tables that are switched off take no room in the
+    /// arrangement (T28 kept). It answers with the whole result and not the document alone, because the
+    /// viewer that asks for a picture re-arranged has to be able to say when the arrangement came back
+    /// degraded or rough (D6).
     /// </summary>
-    private Func<IReadOnlySet<int>, RelationshipDocument> Redraw() =>
-        offChips =>
+    private Func<GraphPlacement, RelationshipDocumentResult> Redraw() =>
+        standing =>
         {
             var built = _builder.Build(
                 _presented ?? throw new InvalidOperationException("No relationship view has been presented."),
-                offChips);
+                standing,
+                EStandingPlaces.Arrangement);
 
             ReportArrangement(built);
 
-            return built.OrThrow();
+            return built;
         };
 
     /// <summary>
@@ -515,19 +523,21 @@ internal sealed class RelationshipViewHandler : IRelationshipViewHandler
 
     /// <summary>
     /// States that the picture is the cheapest complete arrangement the watchdog allowed rather than the one
-    /// the search would have chosen: every table and every relation is there, the refining is not.
+    /// the search would have chosen: every table and every relation is there, the refining is not. The sentence
+    /// is the one the viewer's status line is built from, so the log and the picture cannot disagree (D6).
     /// </summary>
     private static void WarnDegraded(WorkflowState state) =>
-        state.LogWarning($"{OperationName}: the arrangement ran out of time before it was refined; the picture is the best complete arrangement found.");
+        state.LogWarning(RelationshipArrangementWords.DegradedLog(OperationName));
 
     /// <summary>
     /// States that the picture is the plain arrangement rather than one the search proved: every table and
     /// every relation is drawn, but a stroke may cross another stroke, and the reader is told so instead of
     /// being left to wonder. A stroke laid across a card is not part of the warning: the cards are painted
-    /// over the ink, so such a stroke is hidden by the card rather than read as a line through it.
+    /// over the ink, so such a stroke is hidden by the card rather than read as a line through it. The sentence
+    /// is the one the viewer's status line is built from, so the log and the picture cannot disagree (D6).
     /// </summary>
     private static void WarnPlain(WorkflowState state) =>
-        state.LogWarning($"{OperationName}: the picture is the plain arrangement; some relations may cross one another.");
+        state.LogWarning(RelationshipArrangementWords.PlainLog(OperationName));
 
     /// <summary>The page the window opens with: the origin, what is being done to it, and when the picture comes.</summary>
     private static RelationshipNotice Working(string origin, string headline) =>

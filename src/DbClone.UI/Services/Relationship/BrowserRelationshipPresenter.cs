@@ -32,13 +32,13 @@ internal sealed class BrowserRelationshipPresenter : IRelationshipViewPresenter
 
     /// <inheritdoc />
     /// <remarks>
-    /// <paramref name="refresh"/> and <paramref name="redraw"/> are unused: a browser tab has no
+    /// <paramref name="reRead"/> and <paramref name="redraw"/> are unused: a browser tab has no
     /// control this app can offer, and a reader who wants a fresh document asks for a new view.
     /// </remarks>
     public async Task PresentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? redraw,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(document);

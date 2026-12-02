@@ -26,14 +26,19 @@ namespace DbClone.UI.Views;
 /// the network even if a future edit adds an external reference.
 /// </para>
 /// <para>
-/// The document may speak once, and only about one thing: which clusters the reader switched off, so
-/// the window can draw the picture again without the tables that are not shown and the cards that
-/// remain are arranged for them (T28). The message never carries a fact from the catalog.
+/// The document may speak once, and only about one thing: which clusters the reader switched off. That
+/// statement is the screen the page is showing, and the window records it — a chip is a display state, so
+/// hiding a cluster leaves the picture on screen standing and moves no card (D1 of the cluster-hiding
+/// refactor). Switching a cluster back on is the same kind of statement: every document carries every table
+/// of the catalog, so no message asks the window for a picture (refactor 23, D1).
 /// </para>
 /// <para>
-/// The window reads one value back out of the document and writes none: where its picture stands, so a
-/// document served again for another cluster selection opens where the reader left the one it replaces
-/// — a chip changes what is drawn, never where the reader is looking (T28).
+/// The window reads two values out of the document and serves neither back over the page: where its picture
+/// stands, so a document served again for another cluster selection opens where the reader left the one it
+/// replaces (T28), and which cards it holds and where each one is painted, so the picture built next draws
+/// them at that place instead of standing them back where an arrangement put them (refactor 22, D3, D4;
+/// refactor 23, D1). The places go into the next document as its own rectangles and not into the one on
+/// screen: nothing is replayed over a page that has finished loading.
 /// </para>
 /// </remarks>
 internal sealed partial class RelationshipViewWindow : FluentWindow
@@ -65,6 +70,14 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     /// </summary>
     private const string CameraExpression = "window.dbcloneCamera ? window.dbcloneCamera() : null";
 
+    /// <summary>
+    /// The second expression the viewer evaluates in the document: which cards it holds and where each one
+    /// is painted. A hand move lives in the live document and nowhere else, so it is read out before the
+    /// document is replaced and built into the next one as that document's own rectangles (refactor 22,
+    /// D3, D4; refactor 23, D1).
+    /// </summary>
+    private const string PlacementExpression = "window.dbclonePlacement ? window.dbclonePlacement() : null";
+
     private readonly ILogger _logger;
     private readonly Func<RelationshipDocument, CancellationToken, Task> _openInBrowser;
     private readonly Func<RelationshipDocument, CancellationToken, Task> _saveAs;
@@ -73,9 +86,36 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
 
     /// <summary>The notice on screen before any document exists, which the document replaces.</summary>
     private string? _page;
-    private Func<CancellationToken, Task<RelationshipDocument>>? _refresh;
-    private Func<IReadOnlySet<int>, RelationshipDocument>? _reshape;
-    private IReadOnlySet<int> _offChips = EmptyChips;
+    private Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? _reRead;
+    private Func<GraphPlacement, RelationshipDocumentResult>? _reshape;
+
+    /// <summary>
+    /// The reader's own work on the picture: the place every card it holds is painted at and the selection
+    /// the page states. It belongs to the view that earned it, so a new view clears both (D1, E4).
+    /// </summary>
+    private GraphPlacement _placement = GraphPlacement.Empty;
+
+    /// <summary>
+    /// The sentence a long action writes before its work starts and keeps until the document that carries its
+    /// result is on screen: the reader's proof that his click was heard while the picture he is looking at is
+    /// still the one being replaced (refactor 23, D5). Installing a document keeps it instead of clearing it.
+    /// </summary>
+    private string? _waitingLine;
+
+    /// <summary>
+    /// The sentence the armed navigation owes the line when it finishes — the result of the action that started
+    /// it, and nothing at all when that action has nothing to say. It belongs to the navigation it was armed on
+    /// and every address the viewer starts retires it, so a superseded navigation cannot print it beside a
+    /// picture nobody asked for (D5, D6).
+    /// </summary>
+    private string? _completionLine;
+
+    /// <summary>
+    /// The navigation the viewer is waiting to finish, unknown until that navigation starts and the reason a
+    /// completion is judged by the navigation it finished rather than by a counter the viewer itself moved
+    /// (D4).
+    /// </summary>
+    private ulong? _armedNavigation;
     private CoreWebView2? _core;
     private int _version;
 
@@ -97,16 +137,20 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
 
     /// <summary>Shows one document, replacing whatever the window held, and reuses the window itself.</summary>
     /// <param name="document">The document to show.</param>
-    /// <param name="refresh">How to build the next one, or <see langword="null"/> when it cannot be built.</param>
+    /// <param name="reRead">
+    /// How to read the origin again and draw it where the reader's cards stand, or <see langword="null"/>
+    /// when it cannot be re-read.
+    /// </param>
     /// <param name="reshape">
-    /// How to draw the same origin for another cluster selection, or <see langword="null"/> when the
-    /// document cannot be drawn again.
+    /// How to draw the same origin again for the places and the selection the screen holds, or
+    /// <see langword="null"/> when the document cannot be drawn again. It answers with the whole
+    /// arrangement, so a picture that came back degraded or rough can be said beside it (D6).
     /// </param>
     /// <param name="ct">The caller's cancellation token.</param>
     internal async Task ShowDocumentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? reshape,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? reshape,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -114,11 +158,14 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         if (!IsVisible) Show();
         Activate();
 
-        // A new view of an origin starts at the whole catalog, whatever the previous one was showing,
-        // and at the picture's own place, because the previous camera is no longer meaningful here.
-        _offChips = EmptyChips;
+        // A new view of an origin starts at the whole catalog, whatever the previous one was showing, and
+        // at the picture's own place, because the previous camera is no longer meaningful here. Nor is any
+        // card the reader carried in another catalog: a table reference names a table of one (E4). Nor is a
+        // sentence the line still owes: it belonged to the view that wrote it (D5).
+        _placement = GraphPlacement.Empty;
+        _waitingLine = null;
 
-        await SetDocumentAsync(document, refresh, reshape, camera: null, ct).ConfigureAwait(true);
+        await SetDocumentAsync(document, reRead, reshape, camera: null, _placement, ct).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -135,15 +182,17 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         if (!IsVisible) Show();
         Activate();
 
-        // Nothing of a previous document may be acted on here: the toolbar offers no refresh, no copy
+        // Nothing of a previous document may be acted on here: the toolbar offers no re-read, no copy
         // and nothing to hand to the browser until the picture that carries them is on screen.
         _document = null;
-        _refresh = null;
+        _reRead = null;
         _reshape = null;
-        _offChips = EmptyChips;
+        _placement = GraphPlacement.Empty;
+        _waitingLine = null;
         _page = RelationshipNoticePage.Of(notice);
 
-        RefreshButton.IsEnabled = false;
+        ReReadButton.IsEnabled = false;
+        ReArrangeButton.IsEnabled = false;
         Status.Text = string.Empty;
 
         var title = $"Relationship view \u2014 {notice.Origin}";
@@ -170,20 +219,28 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
 
     private async Task SetDocumentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? reshape,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? reshape,
         GraphCamera? camera,
+        GraphPlacement placement,
         CancellationToken ct)
     {
         _document = document;
-        _refresh = refresh;
+        _reRead = reRead;
         _reshape = reshape;
+        _placement = placement;
 
         // The notice has been replaced: the page served from now on is the document's own.
         _page = null;
 
-        RefreshButton.IsEnabled = refresh is not null;
-        Status.Text = string.Empty;
+        // What the bar offers comes from what the window now holds, and from whether a long action is already
+        // waiting on the line (D2, E9).
+        UpdateToolbar();
+
+        // The line keeps saying what the action that asked for this document was doing until the picture is
+        // actually on screen: clearing it on the install would leave the reader silent through the very wait
+        // he was told about, and the navigation he is owed answers it (D5, rule 3).
+        Status.Text = _waitingLine ?? string.Empty;
 
         var title = $"Relationship view \u2014 {Describe(document.Origin)}";
         Title = title;
@@ -196,15 +253,32 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
 
     /// <summary>
     /// Takes the viewer to the document it now holds: a new address every time, so nothing cached can
-    /// answer with the previous picture, and the reader's camera in the query when the same origin is
-    /// served again, so the picture opens where they left it instead of at its own size.
+    /// answer with the previous picture, and the reader's camera in the query when the same origin is served
+    /// again, so the picture opens where he left it. The cards need no address at all — the document is
+    /// built with the places its cards are painted at (refactor 23, D1).
     /// </summary>
     /// <param name="camera">Where the picture stands, or <see langword="null"/> for its own place.</param>
     private void Navigate(GraphCamera? camera)
     {
         _version++;
-        _core!.Navigate($"{DocumentAddress}?v={_version}{camera?.Query() ?? string.Empty}");
+        _armedNavigation = null;
+
+        // Whatever the last navigation was owed dies with it: this address starts the one that answers for the
+        // picture the viewer serves next (D5).
+        _completionLine = null;
+
+        _core!.Navigate(DocumentUri(_version, camera));
     }
+
+    /// <summary>
+    /// The address one document is served at: the version it was made for, and the camera when the reader had
+    /// taken one. Nothing else travels in an address — no card place, no selection, no document.
+    /// </summary>
+    /// <param name="version">The viewer's own count of the documents it has served.</param>
+    /// <param name="camera">Where the picture stands, or <see langword="null"/> for its own place.</param>
+    /// <returns>The address, as the viewer writes it.</returns>
+    internal static string DocumentUri(int version, GraphCamera? camera) =>
+        $"{DocumentAddress}?v={version}{camera?.Query() ?? string.Empty}";
 
     /// <summary>Starts the engine once, in one profile folder per install, and blocks everything it may fetch.</summary>
     private async Task EnsureRuntimeAsync(CancellationToken ct)
@@ -239,6 +313,12 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         _core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
         _core.WebResourceRequested += OnWebResourceRequested;
         _core.WebMessageReceived += OnWebMessage;
+
+        // The one signal that a document the viewer served has finished loading: needed for exactly the
+        // placements an address could not carry, and idle for every other navigation (D4, W12). Starting is
+        // watched only to learn which navigation a waiting placement belongs to.
+        _core.NavigationStarting += OnNavigationStarting;
+        _core.NavigationCompleted += OnNavigationCompleted;
     }
 
     /// <summary>Answers the document's own address from memory and refuses every other address.</summary>
@@ -268,65 +348,149 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     }
 
     /// <summary>
+    /// Whether there is anything to arrange again: a picture with every cluster on the screen is already the
+    /// whole catalog's own arrangement, so the action would only move cards the reader never hid (D2).
+    /// </summary>
+    /// <param name="screenChips">The clusters the page states are switched off.</param>
+    /// <returns>Whether the reader has a hole to close.</returns>
+    internal static bool CanReArrange(IReadOnlySet<int> screenChips)
+    {
+        ArgumentNullException.ThrowIfNull(screenChips);
+
+        return screenChips.Count > 0;
+    }
+
+    /// <summary>
+    /// Whether one of the viewer's slow actions is waiting on the sentence it armed. The line is written before
+    /// the work starts and retired when its navigation lands or fails, so it is also the record that the window
+    /// has an action in flight (D5).
+    /// </summary>
+    private bool AwaitingResult => _waitingLine is not null;
+
+    /// <summary>
+    /// The toolbar as the window now stands: an action is offered when the document on screen can answer it,
+    /// and neither is offered while a long action is waiting for its picture — a second gesture would start a
+    /// navigation that retires the first action's sentence and leave the reader reading a verdict about a page
+    /// he never asked for (D2, D5, E9).
+    /// </summary>
+    private void UpdateToolbar()
+    {
+        var idle = !AwaitingResult;
+        ReReadButton.IsEnabled = idle && _reRead is not null;
+        ReArrangeButton.IsEnabled = idle && _reshape is not null && CanReArrange(_placement.ScreenChips);
+    }
+
+    /// <summary>
+    /// What the arrangement said about the picture it returned, in the words the reader already meets in the
+    /// log — the phrases are the log's own, stated once for both, so the line beside the picture and the record
+    /// of the run cannot drift apart, and the lead names the gesture the reader actually took (D6). Nothing to
+    /// say writes nothing, so a plain re-arrangement leaves the line clear rather than filling it with a success.
+    /// </summary>
+    /// <param name="built">The document just arranged, with the search's own verdict on it.</param>
+    /// <param name="lead">The action that produced the picture being described, named by its caller.</param>
+    /// <returns>The sentence, or <see langword="null"/> when the arrangement has nothing to admit.</returns>
+    internal static string? Verdict(RelationshipDocumentResult built, string lead)
+    {
+        var sentence = RelationshipArrangementWords.Sentence(built.IsDegraded, built.IsRough);
+
+        return sentence is null ? null : $"{lead}: {sentence}";
+    }
+
+    /// <summary>
     /// The one message a document may post: the clusters the reader switched off. A payload of any other
-    /// shape is ignored rather than guessed at, and a document that posts nothing changes nothing.
+    /// shape is ignored rather than guessed at, and a document that posts nothing changes nothing. The
+    /// message is recorded and answered on the page — a chip switches cards and arrows off and back on by
+    /// classes, so it asks the host for no document and moves no card (D1).
     /// </summary>
     private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (_core is null || _reshape is null) return;
         if (!TryReadOffChips(e.WebMessageAsJson, out var offChips)) return;
 
-        _ = ReshapeAsync(offChips);
+        // The selection is recorded whatever it does next, so the window's values cannot lag behind the
+        // screen with nothing left to correct them (W5).
+        _placement = _placement with { ScreenChips = offChips };
+
+        // A hole in the picture is what makes the action a thing to do, so the bar states it as soon as the
+        // screen does — including a hide the page answers on its own, with no new document at all (D2). The bar
+        // is not offered back while an action is waiting on the line, whatever the page reports (E9).
+        UpdateToolbar();
     }
 
     /// <summary>
-    /// Draws the held document again for the clusters that are now on. Nothing is read: the origin is
-    /// the one the document already describes, and only the arrangement changes. The camera is read
-    /// from the picture on screen first, so the picture that replaces it stands where it did.
+    /// Draws the held origin again around the clusters that are off, so the cards that remain are compacted
+    /// into the room the hide left and the hidden ones are emitted at the place the reader last saw. Nothing
+    /// is read from the origin: it is the one the document already describes, and only the arrangement
+    /// changes. The picture on screen is read first — where it stands and where every card it holds is
+    /// painted — so the arrangement is built from what the reader is looking at rather than from what the
+    /// window remembered before his click landed. The reader asks for it with the **Re-arrange** button, and
+    /// it is the only gesture that reaches this method — a chip is answered on the page (D1, D2).
     /// </summary>
-    private async Task ReshapeAsync(IReadOnlySet<int> offChips)
+    private async Task ReshapeAsync()
     {
         var reshape = _reshape;
-        if (reshape is null || _core is null) return;
+        if (reshape is null || _core is null || AwaitingResult) return;
 
         // Choosing a cluster arranges the picture again, which is the slowest thing a click here can ask
-        // for. The arrangement holds nothing of the window's, so it is worked out on another thread while
-        // the window wears its waiting pointer — and the pointer is what tells the reader that the click
-        // was heard and the picture on screen is still the one being replaced.
-        Cursor = System.Windows.Input.Cursors.Wait;
+        // for. The arrangement holds nothing of the window's, so it is worked out on another thread while the
+        // line beside the picture says that the click was heard and that the picture on screen is still the
+        // one being replaced (D5). The pointer was never that channel: over the browser surface the reader
+        // does not see it change, so it is gone and the line carries the wait alone.
+        var previous = _document;
+        _waitingLine = "Re-arranging the picture\u2026";
+        Status.Text = _waitingLine;
+        UpdateToolbar();
+
         try
         {
-            var document = await Task.Run(() => reshape(offChips)).ConfigureAwait(true);
-            _document = document;
-            _offChips = offChips;
-
             var camera = await ReadCameraAsync().ConfigureAwait(true);
+            var stated = await ReadPlacementAsync().ConfigureAwait(true);
 
-            // Another selection replaced this one while the camera was being read: the address
-            // belongs to the picture it was built for, and that picture is already on its way.
-            if (!ReferenceEquals(_document, document)) return;
+            // The page's own places join the ones the window keeps, and the selection it states is the one
+            // the new document is drawn for: the cards the reader cannot see keep the place he saw them at.
+            var standing = _placement.WithStated(stated ?? GraphPlacement.Empty);
+            var built = await Task.Run(() => reshape(standing)).ConfigureAwait(true);
+
+            // Another document took the screen while this one was being arranged: the address belongs to the
+            // picture it was built for, and the reader is no longer looking at either of them. The wait this
+            // action promised is over with it, and nothing of it may be re-shown by a later install (D5).
+            if (!ReferenceEquals(_document, previous))
+            {
+                _waitingLine = null;
+                return;
+            }
+
+            var document = built.OrThrow();
+            _document = document;
+            _placement = standing;
 
             Navigate(camera);
+
+            // The picture the reader asked for is on its way to the screen, and what the search had to say
+            // about how it was made is owed to the line the moment it stands there — said beside the picture
+            // and never left in the log alone (D6). The lead is the button he pressed, which is the only
+            // thing that reaches this method now (D1, D6).
+            _completionLine = Verdict(built, RelationshipArrangementWords.ReArrangedLead);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "The relationship view could not be drawn again for another selection");
+            _waitingLine = null;
             Status.Text = ex.Message;
-        }
-        finally
-        {
-            Cursor = null;
+            UpdateToolbar();
         }
     }
 
     /// <summary>
-    /// The expression that answers with the page as it stands and with how many cards a hand carried:
-    /// the count alone keeps an unchanged picture from being copied across the process boundary by the
-    /// megabyte, and it is the count that says whether a copy has anything to keep.
+    /// The expression that answers with the page as it stands, with how many cards a hand carried and with
+    /// whether the reader left a different selection switched off: the two counts together keep an
+    /// unchanged picture from being copied across the process boundary by the megabyte, and they are what
+    /// says whether a copy has anything to keep.
     /// </summary>
     private const string ShownPageExpression =
         "(function(){var moved=document.querySelectorAll('#viewport .node[transform]').length;"
-        + "return JSON.stringify({moved:moved,page:document.documentElement.outerHTML});})()";
+        + "var changed=window.dbcloneSelectionChanged?window.dbcloneSelectionChanged():false;"
+        + "return JSON.stringify({moved:moved,changed:changed,page:document.documentElement.outerHTML});})()";
 
     /// <summary>The declaration the page is served with; a captured page is written back under it.</summary>
     private const string PageDoctype = "<!DOCTYPE html>\n";
@@ -353,13 +517,87 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     }
 
     /// <summary>
-    /// The page exactly as the reader left it: a card they carried stays where they put it, and the
-    /// relations it joins stay drawn to it. A copy taken from the document as it was built would stand
-    /// every card back where the arrangement left it and lose that work.
+    /// The cards the reader carried and where he left them, as the document itself answers. A placement
+    /// that cannot be read is no placement: the entries the window already holds stand, and a page that
+    /// states none has nothing of its reader's to add.
+    /// </summary>
+    private async Task<GraphPlacement?> ReadPlacementAsync()
+    {
+        if (_core is null) return null;
+
+        try
+        {
+            var statement = await _core.ExecuteScriptAsync(PlacementExpression).ConfigureAwait(true);
+
+            return GraphPlacement.TryRead(statement, out var placement) ? placement : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The relationship view could not read where its cards stood");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Notes which navigation the viewer is waiting on. Every address the viewer writes carries the version
+    /// it was made for, so a navigation that was superseded before it started cannot claim the wait, and the
+    /// wait is kept for the navigation that is really being shown (D4). Nothing is handed to the page when
+    /// it finishes — the document is built with the places its cards stand at — so what a completion is armed
+    /// for now is the word the reader is owed beside it.
+    /// </summary>
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (CarriesCurrentVersion(e.Uri))
+        {
+            _armedNavigation = e.NavigationId;
+        }
+    }
+
+    /// <summary>Whether an address is the document at the version the viewer is on now.</summary>
+    private bool CarriesCurrentVersion(string address)
+    {
+        var led = $"{DocumentAddress}?v={_version}";
+
+        return address.StartsWith(led, StringComparison.Ordinal)
+            && (address.Length == led.Length || address[led.Length] == '&');
+    }
+
+    /// <summary>
+    /// The one navigation the viewer armed, released whatever it made of itself (W12). Nothing is handed to
+    /// the page here: every card is emitted at the place the picture was built with, so a document that has
+    /// finished loading has no work left to be applied over it (refactor 23, D1). What the load does answer
+    /// for is the line — this is the moment the picture is on screen, and so the moment the sentence the
+    /// waiting reader was promised is replaced by the one its own action owes, empty when it owes nothing, and
+    /// by the reason instead when the navigation made no picture at all (D5). A navigation the viewer has since
+    /// superseded claims nothing, because its id is no longer the one that was armed.
+    /// </summary>
+    private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (e.NavigationId != _armedNavigation) return;
+
+        _armedNavigation = null;
+        _waitingLine = null;
+        var verdict = _completionLine;
+        _completionLine = null;
+
+        // The sentence the action owed describes a picture that arrived; printing it over a page that never
+        // loaded would claim a result the reader cannot see, so a failed navigation states its reason and the
+        // bar comes back either way, because that wait is over (D5, E9).
+        Status.Text = e.IsSuccess
+            ? verdict ?? string.Empty
+            : $"The picture could not be displayed: {e.WebErrorStatus}.";
+        UpdateToolbar();
+    }
+
+    /// <summary>
+    /// The page exactly as the reader left it: a card they carried stays where they put it, the relations
+    /// it joins stay drawn to it, and a cluster they switched off stays hidden. A copy taken from the
+    /// document as it was built would stand every card back where the arrangement left it and show again
+    /// what the reader asked not to see.
     /// </summary>
     /// <returns>
-    /// The page as HTML, or <see langword="null"/> when no card was carried — the document as it was
-    /// built is then the page on screen, and copying it keeps the file small.
+    /// The page as HTML, or <see langword="null"/> when the screen states nothing the built document does
+    /// not — the document as it was built is then the page on screen, and copying it keeps the file small.
     /// </returns>
     /// <exception cref="InvalidOperationException">The page answered with nothing that could be read.</exception>
     internal async Task<string?> ReadShownHtmlAsync()
@@ -387,12 +625,16 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         }
 
         using var read = JsonDocument.Parse(payload);
-        if (!read.RootElement.TryGetProperty("moved", out var moved) || !read.RootElement.TryGetProperty("page", out var page))
+        if (!read.RootElement.TryGetProperty("moved", out var moved)
+            || !read.RootElement.TryGetProperty("changed", out var changed)
+            || !read.RootElement.TryGetProperty("page", out var page))
         {
             throw new InvalidOperationException("The page answered with a shape this copy cannot read, so nothing was saved.");
         }
 
-        if (moved.GetInt32() == 0) return null;
+        // A moved card or a cluster the reader switched off since the document was written: either one is
+        // work the built document does not state, so the page on screen is the copy (D7).
+        if (moved.GetInt32() == 0 && changed.ValueKind != JsonValueKind.True) return null;
 
         var html = page.GetString();
         return string.IsNullOrEmpty(html)
@@ -461,40 +703,61 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         return true;
     }
 
-    private void OnRefreshClick(object sender, System.Windows.RoutedEventArgs e) => _ = RefreshAsync();
+    private void OnReReadClick(object sender, System.Windows.RoutedEventArgs e) => _ = ReReadAsync();
 
-    /// <summary>Re-runs the delegate the handler supplied: the same read, the same words, a new document.</summary>
-    private async Task RefreshAsync()
+    /// <summary>
+    /// Arranges the held origin again for the clusters the screen states are off, so the blank room a hide
+    /// leaves is closed by the reader and never by a click he did not make (D2). It is the reshape the
+    /// return click already runs, asked for on purpose this time.
+    /// </summary>
+    private void OnReArrangeClick(object sender, System.Windows.RoutedEventArgs e) => _ = ReshapeAsync();
+
+    /// <summary>
+    /// Reads the origin again and draws the result where the picture on screen stands: the same read, the
+    /// same words, one new document, and no card moved but a table that arrived (refactor 23, D3).
+    /// </summary>
+    private async Task ReReadAsync()
     {
-        if (_refresh is null) return;
+        if (_reRead is null || AwaitingResult) return;
 
-        RefreshButton.IsEnabled = false;
-        Status.Text = "Reading the origin again\u2026";
+        // The read reaches the origin again — a live server or a folder on disk — which is a wait the reader
+        // cannot see the end of, so the line says what is running before it starts and keeps saying it until
+        // the document that carries the answer is on screen (D5). Arming it is also what takes the bar's
+        // offers back for the length of the wait (E9).
+        _waitingLine = "Reading the origin again\u2026";
+        Status.Text = _waitingLine;
+        UpdateToolbar();
 
         try
         {
             var camera = await ReadCameraAsync().ConfigureAwait(true);
-            var document = await _refresh(CancellationToken.None).ConfigureAwait(true);
+            var stated = await ReadPlacementAsync().ConfigureAwait(true);
 
-            // A refresh re-reads the origin, not the reader: the clusters that were on stay on and the
-            // picture keeps the place it stood, so a re-read changes what it says, not where it is.
-            if (_reshape is not null && _offChips.Count > 0)
-            {
-                document = _reshape(_offChips);
-            }
+            // The cards the page stated join the ones the window keeps, and the selection the reader is
+            // looking at travels with them: a re-read re-reads the origin and not the reader, so the
+            // clusters he switched off stay off and the picture keeps the place it stood (D1, D3).
+            var standing = _placement.WithStated(stated ?? GraphPlacement.Empty);
 
-            await SetDocumentAsync(document, _refresh, _reshape, camera, CancellationToken.None).ConfigureAwait(true);
+            // One document, asked for once. The re-read leaves every card where his picture holds it, so
+            // there is no second arrangement to run and no arrangement's word to print beside it (D3, D6).
+            var document = await _reRead(standing, CancellationToken.None).ConfigureAwait(true);
+
+            await SetDocumentAsync(document, _reRead, _reshape, camera, standing, CancellationToken.None).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "The relationship view could not be refreshed");
+            _logger.LogWarning(ex, "The relationship view could not be re-read");
 
-            // The previous document stays on screen, and the toolbar says why it did not change.
-            Status.Text = $"Refresh failed: {ex.Message}";
+            // The previous document stays on screen, and the toolbar says why it did not change — the wait is
+            // over, so its sentence retires with it (D5).
+            _waitingLine = null;
+            Status.Text = $"Re-read failed: {ex.Message}";
         }
         finally
         {
-            RefreshButton.IsEnabled = true;
+            // A finished wait returns the bar to what the document on screen answers: still dark while the new
+            // picture is on its way, both offers back when the read itself failed (E9).
+            UpdateToolbar();
         }
     }
 

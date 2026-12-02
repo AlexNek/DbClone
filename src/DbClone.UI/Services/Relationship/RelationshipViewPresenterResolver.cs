@@ -36,10 +36,10 @@ internal sealed class RelationshipViewPresenterResolver : IRelationshipViewPrese
     /// <inheritdoc />
     public Task PresentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? redraw,
         CancellationToken ct) =>
-        Choose().PresentAsync(document, refresh, redraw, ct);
+        Choose().PresentAsync(document, reRead, redraw, ct);
 
     private IRelationshipViewPresenter Choose() =>
         _window.HasWindow || _probe.IsAvailable() ? _window : _browser;

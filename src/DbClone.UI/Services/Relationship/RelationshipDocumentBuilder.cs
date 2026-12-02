@@ -46,6 +46,29 @@ internal sealed class RelationshipDocumentBuilder
         Build(view, EmptyChips, cancellation);
 
     /// <summary>
+    /// Renders one graph for the picture the reader is looking at: the clusters his page states are off are
+    /// left out of the arrangement, and every card he can see is drawn again where it stood — the gesture
+    /// behind the button that closes the hole a hide left (refactor 23, D1).
+    /// </summary>
+    /// <param name="view">The graph, read from a catalog or from a live database.</param>
+    /// <param name="standing">The places the page handed back and the selection it states.</param>
+    /// <param name="holds">Which picture owns the place of a card that stands in it — see <see cref="EStandingPlaces"/>.</param>
+    /// <param name="cancellation">The caller's own cancellation.</param>
+    /// <param name="timeLimit">The arrangement's watchdog; see <see cref="Build(RelationshipGraphView, IReadOnlySet{int}, CancellationToken, TimeSpan?)"/>.</param>
+    /// <returns>The document, or the layout failure that stopped it.</returns>
+    internal RelationshipDocumentResult Build(
+        RelationshipGraphView view,
+        GraphPlacement standing,
+        EStandingPlaces holds,
+        CancellationToken cancellation = default,
+        TimeSpan? timeLimit = null)
+    {
+        ArgumentNullException.ThrowIfNull(standing);
+
+        return Draw(view, standing.ScreenChips, standing.Cards, holds, cancellation, timeLimit);
+    }
+
+    /// <summary>
     /// Renders one graph with the clusters the reader switched off left out of the picture, so the
     /// cards that remain are arranged for the picture the reader is actually looking at instead of
     /// standing in a lattice sized for tables that are not drawn.
@@ -70,30 +93,59 @@ internal sealed class RelationshipDocumentBuilder
         RelationshipGraphView view,
         IReadOnlySet<int> offChips,
         CancellationToken cancellation,
-        TimeSpan? timeLimit = null)
+        TimeSpan? timeLimit = null) =>
+        Draw(view, offChips, NoPlaces, EStandingPlaces.Arrangement, cancellation, timeLimit);
+
+    /// <summary>No card stands anywhere yet, which is how a view starts and how a stored picture is drawn.</summary>
+    private static readonly IReadOnlyDictionary<string, (double X, double Y)> NoPlaces =
+        new Dictionary<string, (double X, double Y)>();
+
+    /// <summary>
+    /// The three stages, for one picture of a selection — and of the tables the selection hides, which the
+    /// document carries anyway so a cluster the reader switches back on returns to the place he last saw.
+    /// </summary>
+    /// <param name="view">The graph, read from a catalog or from a live database.</param>
+    /// <param name="offChips">The chips the reader switched off, by chip index.</param>
+    /// <param name="places">The painted place of every card he holds, by table reference.</param>
+    /// <param name="holds">Which picture owns the place of a card that already stands in it.</param>
+    /// <param name="cancellation">The caller's own cancellation.</param>
+    /// <param name="timeLimit">The arrangement's watchdog, <see cref="GraphSearchBudget.MaximumElapsedLayoutTime"/> when omitted.</param>
+    /// <returns>The document, or the layout failure that stopped it.</returns>
+    private RelationshipDocumentResult Draw(
+        RelationshipGraphView view,
+        IReadOnlySet<int> offChips,
+        IReadOnlyDictionary<string, (double X, double Y)> places,
+        EStandingPlaces holds,
+        CancellationToken cancellation,
+        TimeSpan? timeLimit)
     {
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(offChips);
+        ArgumentNullException.ThrowIfNull(places);
 
-        // The whole catalog is analyzed first: the chip bar, the count line and the panel keep stating
-        // it, and only the cards are laid out for the clusters that are on.
+        // The whole catalog is analyzed first: the document states it in full, and only the cards the reader
+        // can see are handed to the arrangement, so the rest take no room in the picture (T28 kept).
         var whole = _analyzer.Analyze(view);
         var hidden = Hidden(whole, offChips);
         var shown = hidden.Count == 0 ? view : view.Without(hidden);
-        var model = hidden.Count == 0 ? whole : _analyzer.Analyze(shown);
+        var arranged = hidden.Count == 0 ? whole : _analyzer.Analyze(shown);
 
         // A picture the arrangement could not finish is reported instead of a document that would be
         // missing relations: the caller says what happened beside the picture it could not replace.
-        var result = _layout.Compute(model, cancellation, timeLimit);
-        if (result.Layout is not { } layout)
+        var result = _layout.Compute(arranged, cancellation, timeLimit);
+        if (result.Layout is not { } lattice)
         {
             return RelationshipDocumentResult.Failed(result.Failure!);
         }
 
+        // The arrangement numbered its picture for the shown tables alone; the document answers for every
+        // table the catalog holds, so the picture is widened to that numbering before a word is written.
+        var layout = GraphStandingLayout.Compose(whole, arranged, lattice, places, holds);
+
         return RelationshipDocumentResult.Success(
             new RelationshipDocument(
                 view.Origin,
-                _renderer.Render(shown, model, layout, DateTimeOffset.Now, whole, offChips)),
+                _renderer.Render(view, whole, layout, DateTimeOffset.Now, whole, offChips)),
             result.IsDegraded,
             result.IsRough,
             result.Facts);

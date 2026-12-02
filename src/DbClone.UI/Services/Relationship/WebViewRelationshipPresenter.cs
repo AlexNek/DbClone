@@ -74,8 +74,8 @@ internal sealed class WebViewRelationshipPresenter : IInAppRelationshipPresenter
     /// <inheritdoc />
     public async Task PresentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? redraw,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -83,7 +83,7 @@ internal sealed class WebViewRelationshipPresenter : IInAppRelationshipPresenter
         try
         {
             await UiDispatcher
-                .InvokeAsync(() => PresentOnUiThreadAsync(document, refresh, redraw, ct))
+                .InvokeAsync(() => PresentOnUiThreadAsync(document, reRead, redraw, ct))
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -93,7 +93,7 @@ internal sealed class WebViewRelationshipPresenter : IInAppRelationshipPresenter
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "The in-app relationship view could not be shown; the browser takes this one");
-            await _fallback.PresentAsync(document, refresh, redraw, ct).ConfigureAwait(false);
+            await _fallback.PresentAsync(document, reRead, redraw, ct).ConfigureAwait(false);
         }
     }
 
@@ -102,11 +102,11 @@ internal sealed class WebViewRelationshipPresenter : IInAppRelationshipPresenter
 
     private async Task PresentOnUiThreadAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? redraw,
         CancellationToken ct)
     {
-        await EnsureWindow().ShowDocumentAsync(document, refresh, redraw, ct).ConfigureAwait(true);
+        await EnsureWindow().ShowDocumentAsync(document, reRead, redraw, ct).ConfigureAwait(true);
     }
 
     /// <summary>The one window, created on the UI thread the first time either the notice or a document needs it.</summary>
@@ -116,9 +116,19 @@ internal sealed class WebViewRelationshipPresenter : IInAppRelationshipPresenter
             Owner = System.Windows.Application.Current.MainWindow,
         };
 
-    /// <summary>The window's "open in browser": the one file rule, shared with the fallback (D10).</summary>
-    private Task OpenInBrowserAsync(RelationshipDocument document, CancellationToken ct) =>
-        _fallback.PresentAsync(document, refresh: null, redraw: null, ct);
+    /// <summary>
+    /// The window's "open in browser": the one file rule, shared with the fallback (D10), and the page as
+    /// the reader left it — a file written from the document as it was built would show again every cluster
+    /// they switched off and stand back every card they moved (D7).
+    /// </summary>
+    private async Task OpenInBrowserAsync(RelationshipDocument document, CancellationToken ct)
+    {
+        var shown = _window is null ? null : await _window.ReadShownHtmlAsync().ConfigureAwait(true);
+
+        await _fallback
+            .PresentAsync(shown is null ? document : document with { Html = shown }, reRead: null, redraw: null, ct)
+            .ConfigureAwait(true);
+    }
 
     /// <summary>
     /// The window's "save as": a copy wherever the reader asks for it, of the page as it stands — a table

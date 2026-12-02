@@ -6,6 +6,7 @@ using DbClone.Application.Relationship;
 using DbClone.UI.Models.CatalogGraph;
 using DbClone.UI.Services;
 using DbClone.UI.Services.GraphLayout;
+using DbClone.UI.Services.Relationship;
 
 using FluentAssertions;
 
@@ -240,6 +241,147 @@ public sealed class CatalogGraphHtmlRendererTests
         // The bar and the pointer both say a card is a thing you may take hold of.
         rendered.Document.Should().Contain("drag a table to move it");
         rendered.Document.Should().Contain(".node{cursor:move}");
+    }
+
+    [Fact]
+    public void A_card_the_reader_carried_stands_where_he_left_it_after_the_picture_is_drawn_again()
+    {
+        // The reader's report: **Refresh** — or the click that brings a drawn-out cluster back — replaced
+        // the document, and with it went every card he had moved by hand, stood back where the arrangement
+        // put them. Refactor 23 answers it the other way round: the page hands its places back to the
+        // viewer, which builds the next document with them, so the picture arrives already standing where
+        // he left it instead of being repainted after it loaded (D1, D2).
+        var rendered = Render(Chain(12));
+
+        // Assert — nothing is applied over a page that has finished loading: the replay route has no
+        // producer any more, so the rectangle the document emits is the place the card stands at (D2, §4).
+        rendered.Document.Should().NotContain("dbclonePlace(")
+            .And.NotContain("openingPlacement", "a place is an input to the build, not a patch on the page");
+
+        // The hand-back walks every card the document draws and asks the hide for nothing: a table a chip
+        // switched off is stated exactly like one on screen, because the document carries it too (plan D5;
+        // refactor 23, D1).
+        var state = PlacementStatement(rendered.Document);
+        state.Should().Contain("nodes.forEach").And.NotContain("\"off\"");
+
+        // And it states the painted place — the rectangle this document gave the card plus the distance the
+        // hand moved it — never the raw offset a rebuild is free to move (plan D3, E2).
+        state.Should().Contain("cardBox(")
+            .And.Contain("drawable(box.left)").And.Contain("drawable(box.top)");
+
+        // The screen the reader left is reopened from the bar's own markup before the picture is placed in
+        // the stage, so a card the selection hides is drawn and then hidden rather than never drawn.
+        rendered.Document.IndexOf("applyChips();")
+            .Should().BeLessThan(rendered.Document.IndexOf("var opening = openingCamera();"),
+                "the chips are applied to the drawn picture before it is placed");
+    }
+
+    [Fact]
+    public void A_chip_never_asks_the_host_for_another_picture()
+    {
+        // The reader's report: one click on a schema hid the cluster and drew the whole picture again,
+        // so every card he had carried by hand went back to wherever the new arrangement put it. Hiding
+        // is a display state (plan D1) — the same thing a copy opened in a browser already does.
+        var rendered = Render(Chain(12));
+
+        // Assert — the chip gesture ends where the classes are applied. The handler asks the host for
+        // nothing; the one place the selection changes is what states it, so a search reveal that moves
+        // a chip is stated too and the window's record cannot lag behind the screen (plan D1, W5).
+        ChipHandler(rendered.Document).Should().Contain("applyChips();").And.NotContain("requestRedraw();");
+        SetChipBody(rendered.Document).Should().Contain("requestRedraw();");
+
+        // One channel and one payload: the page states which clusters are off and asks a host for
+        // nothing else — no request for a new document, no second message (plan D1, §5 rule 4).
+        Count(rendered.Document, "host.postMessage(").Should().Be(1);
+        rendered.Document.Should().Contain("host.postMessage(JSON.stringify({ off: Array.from(offChips) }));");
+    }
+
+    [Fact]
+    public void A_document_drawn_for_a_selection_still_names_the_chips_that_claim_each_card()
+    {
+        // Arrange — two schemas, and the picture drawn with one of them switched off. A selection is a
+        // screen state and not an omission: the assembly the application uses hands the renderer the whole
+        // catalog, so the cards are numbered by the chips of the catalog and not by the picture's own
+        // renumbering, which is the asymmetry E6 reported (plan D1, E6; refactor 23, D1).
+        var fixture = CatalogGraphFixture.Create()
+            .Table("archive", "imports", 5, Column("id", "integer", isPrimaryKey: true))
+            .Table("public", "orders", 1200, Column("id", "integer", isPrimaryKey: true))
+            .Table("public", "customers", 40, Column("id", "integer", isPrimaryKey: true))
+            .Edge(
+                CatalogGraphFixture.TableId("public", "orders"),
+                CatalogGraphFixture.TableId("public", "customers"),
+                "fk_orders_customers",
+                ["customer_id"],
+                ["id"]);
+        var whole = new CatalogGraphAnalyzer().Analyze(fixture.Build());
+        var offChip = whole.Chips.Single(chip => chip.Kind == EClusterChipKind.Schema && chip.Label == "archive").Index;
+        var publicChip = whole.Chips.Single(chip => chip.Kind == EClusterChipKind.Schema && chip.Label == "public").Index;
+        var rendered = RenderSelection(fixture, offChip);
+
+        // Assert — the bar keeps both switches, the drawn-out cluster off, so the reader has it to switch
+        // back on.
+        rendered.Document.Should().Contain("aria-pressed=\"false\">archive</button>");
+        rendered.Document.Should().Contain("aria-pressed=\"true\">public</button>");
+        publicChip.Should().NotBe(offChip);
+
+        // Every card states the chips the catalog claims it by, in the bar's own numbering — a picture built
+        // for a selection numbers them by its own model, and then the hide the page performs locally finds no
+        // switch for the card it drew out (plan D1, E6). The two schemas here make every chip a switch, so the
+        // printed claim is the analyzer's claim whole.
+        PrintedClaims(rendered.Document).Should().HaveCount(whole.Nodes.Count, "the document draws a card for every table");
+        PrintedClaims(rendered.Document).Should().BeEquivalentTo(
+            whole.Nodes.Select(node => string.Join(' ', whole.ChipIndexesByNode[node.Index])),
+            "the switched-off cluster's card is emitted claiming the switch that hides it (refactor 23, D1, E1)");
+        PrintedClaims(rendered.Document).Should().Contain(
+            claim => claim.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(offChip.ToString()),
+            "a card of the drawn-out cluster states its own switch");
+    }
+
+    [Fact]
+    public void A_document_drawn_for_a_selection_states_that_selection_in_its_own_island()
+    {
+        // Nothing inside the page reads the island's "off" field — the bar seeds itself from its own markup —
+        // and the field is kept anyway, because a document saved from the viewer has to state for itself which
+        // clusters it was built without: a captured page is never edited, so the selection it opens on has to
+        // be in it from the start (plan D7, W25).
+        var fixture = CatalogGraphFixture.Create()
+            .Table("archive", "imports", 5, Column("id", "integer", isPrimaryKey: true))
+            .Table("public", "orders", 1200, Column("id", "integer", isPrimaryKey: true))
+            .Table("public", "customers", 40, Column("id", "integer", isPrimaryKey: true));
+        var whole = new CatalogGraphAnalyzer().Analyze(fixture.Build());
+        var offChip = whole.Chips.Single(chip => chip.Kind == EClusterChipKind.Schema && chip.Label == "archive").Index;
+
+        // Assert — the picture drawn without one schema names exactly that switch.
+        var selection = JsonDocument.Parse(RenderSelection(fixture, offChip).Island).RootElement.GetProperty("off");
+        selection.EnumerateArray().Select(entry => entry.GetInt32()).Should().BeEquivalentTo(new[] { offChip });
+
+        // And a picture of the whole catalog states nothing switched off, so a saved copy of an ordinary
+        // document cannot be mistaken for a filtered one.
+        JsonDocument.Parse(SmallCatalog().Island).RootElement.GetProperty("off").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public void A_hand_move_is_stated_by_table_and_not_by_row_number()
+    {
+        // A hand move lives only in the live document today, so any document replacement deletes the work
+        // with it. For the move to survive a redraw it has to be stated by what cannot change between two
+        // drawings of the same catalog — the node's own reference — and by where the card was painted.
+        var rendered = Render(Chain(12));
+
+        // Assert — the island names every card by the catalog's reference beside its index (plan D3, FR4b).
+        rendered.Island.Should().Contain($"\"id\":\"{CatalogGraphFixture.TableId("public", "t00")}\"");
+
+        // The page answers with every card the drawing holds, keyed by that id and stated as the painted
+        // canvas place — the rectangle's numbers plus the hand offset, never the raw offset a rebuild is
+        // free to move (plan D3, E2). The next document is built with them, so nothing is painted over the
+        // finished page (refactor 23, D1, D2).
+        rendered.Document.Should().Contain("window.dbclonePlacement = function ()");
+        PlacementStatement(rendered.Document).Should().Contain("cardBox(");
+
+        // The camera still arrives through the address the viewer serves the document at — the one place
+        // the page reads back on its own — and a copy opened without a viewer states none.
+        rendered.Document.Should().Contain("function openingCamera()");
+        rendered.Document.Should().Contain("query.has(\"s\")");
     }
 
     [Fact]
@@ -1123,6 +1265,30 @@ public sealed class CatalogGraphHtmlRendererTests
     private static string Picture(string document) =>
         document[document.IndexOf("<g id=\"viewport\"", StringComparison.Ordinal)..];
 
+    /// <summary>The document's own script, which is the last one and the only executable one.</summary>
+    private static string Script(string document) =>
+        document[(document.LastIndexOf("<script>", StringComparison.Ordinal) + "<script>".Length)..];
+
+    /// <summary>The emitted text between two markers of the script, so a test can name what one path ends in.</summary>
+    private static string Between(string document, string opening, string closing)
+    {
+        var script = Script(document);
+        var start = script.IndexOf(opening, StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0, $"the script states no {opening}");
+        var after = start + opening.Length;
+        var end = script.IndexOf(closing, after, StringComparison.Ordinal);
+
+        return end < 0 ? script[after..] : script[after..end];
+    }
+
+    private static string ChipHandler(string document) =>
+        Between(document, "getElementById(\"chips\").addEventListener", "getElementById(\"query\")");
+
+    private static string SetChipBody(string document) => Between(document, "function setChip(chip, on)", "var host =");
+
+    private static string PlacementStatement(string document) =>
+        Between(document, "window.dbclonePlacement = function ()", "function zoomAround");
+
     /// <summary>
     /// Where the arrow head of every painted line lands: the last point of its path data. The head is the
     /// parent end, so two relations that let go at one place are two entries of the same point — the
@@ -1253,11 +1419,46 @@ public sealed class CatalogGraphHtmlRendererTests
         var model = new CatalogGraphAnalyzer().Analyze(view, preferredFocusId);
         var layout = new GraphLayoutEngine().Compute(model).Layout!;
         var document = new CatalogGraphHtmlRenderer().Render(view, model, layout, Moment);
-        var island = document[
-            (document.IndexOf("id=\"data\">", StringComparison.Ordinal) + "id=\"data\">".Length)..
-            document.IndexOf("</script>", document.IndexOf("id=\"data\">", StringComparison.Ordinal), StringComparison.Ordinal)];
 
-        return new Rendered(view, model, document, island);
+        return new Rendered(view, model, document, IslandOf(document));
+    }
+
+    /// <summary>
+    /// A page drawn for a selection, assembled the way the application assembles one: the switched-off tables
+    /// are left out of the arrangement and the renderer is handed the whole catalog, so the document states
+    /// every table and the bar offers the switch the reader turned off (refactor 23, D1).
+    /// </summary>
+    private static Rendered RenderSelection(CatalogGraphFixture fixture, int offChip)
+    {
+        var view = fixture.Build();
+        var result = Builder().Build(view, new HashSet<int> { offChip });
+        result.IsSuccess.Should().BeTrue($"the picture is drawn, not refused: {result.Failure?.Message}");
+        var document = result.Document!.Html;
+
+        return new Rendered(view, new CatalogGraphAnalyzer().Analyze(view), document, IslandOf(document));
+    }
+
+    private static RelationshipDocumentBuilder Builder() =>
+        new(new CatalogGraphAnalyzer(), new GraphLayoutEngine(), new CatalogGraphHtmlRenderer());
+
+    /// <summary>The chips every card states, in the order the picture draws them.</summary>
+    private static List<string> PrintedClaims(string document)
+    {
+        var claims = new List<string>();
+        foreach (Match card in Regex.Matches(document, "data-n=\"\\d+\" data-c=\"([^\"]*)\""))
+        {
+            claims.Add(card.Groups[1].Value);
+        }
+
+        return claims;
+    }
+
+    private static string IslandOf(string document)
+    {
+        var start = document.IndexOf("id=\"data\">", StringComparison.Ordinal) + "id=\"data\">".Length;
+        var end = document.IndexOf("</script>", start, StringComparison.Ordinal);
+
+        return document[start..end];
     }
 
     private sealed record Rendered(

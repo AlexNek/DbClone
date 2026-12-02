@@ -21,18 +21,21 @@ internal interface IRelationshipViewPresenter
 
     /// <summary>Shows one document, with a way to build it again on request.</summary>
     /// <param name="document">The document to show.</param>
-    /// <param name="refresh">
-    /// Re-reads the origin and rebuilds the document, or <see langword="null"/> when the presenter has no
-    /// refresh affordance or none is available.
+    /// <param name="reRead">
+    /// Re-reads the origin and rebuilds the document where the reader's cards stand, or
+    /// <see langword="null"/> when the presenter has no re-read affordance or none is available.
     /// </param>
     /// <param name="redraw">
-    /// Draws the document again for another cluster selection, or <see langword="null"/> when the
-    /// presenter cannot ask for one. A presenter that offers no control over the document ignores it.
+    /// Draws the document again around the clusters the screen states are off, with the place every card it
+    /// holds is painted at, or <see langword="null"/> when the presenter cannot ask for one. A presenter that
+    /// offers no control over the document ignores it. It answers with the whole result, because a picture
+    /// that came back degraded or rough has to be said beside the document it replaced (refactor 22, D6;
+    /// refactor 23, D1).
     /// </param>
     /// <param name="ct">The caller's cancellation token.</param>
     Task PresentAsync(
         RelationshipDocument document,
-        Func<CancellationToken, Task<RelationshipDocument>>? refresh,
-        Func<IReadOnlySet<int>, RelationshipDocument>? redraw,
+        Func<GraphPlacement, CancellationToken, Task<RelationshipDocument>>? reRead,
+        Func<GraphPlacement, RelationshipDocumentResult>? redraw,
         CancellationToken ct);
 }

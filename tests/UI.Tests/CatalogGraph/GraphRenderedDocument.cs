@@ -86,6 +86,11 @@ internal sealed partial class GraphRenderedDocument
     public IReadOnlyList<string> HiddenRelationNames => HiddenRelationIndexes.Select(index => _names.GetValueOrDefault(index, string.Empty)).ToArray();
     /// <summary>Gets whether the document marks anything <c>away</c>.</summary>
     public bool HasAway => _cardAway.Any(away => away) || _strokes.Any(stroke => stroke.Away);
+    /// <summary>
+    /// Gets the rectangle of every card row the document writes, by the node number it prints — the place the
+    /// reader is shown, since nothing is translated over it (refactor 23, D1, P2).
+    /// </summary>
+    public IReadOnlyList<NodePlacement> CardPlaces => _cards;
     /// <summary>Reads one rendered document.</summary>
     /// <param name="html">The document the renderer wrote.</param>
     /// <returns>The reading.</returns>
