@@ -39,6 +39,26 @@ internal static class GraphGeometry
     }
 
     /// <summary>
+    /// Whether the straight way from a dealt border port to the point it joins leaves that border at the angle
+    /// the contract requires. The validator refuses a route that does not, so a placement that deals such a port
+    /// owes the relation: sliding the port along its own border cannot pay it, only the peer's position or a
+    /// border that faces the peer can.
+    /// </summary>
+    /// <param name="port">The end as it was dealt, with the border it stands on.</param>
+    /// <param name="target">The point the stroke heads for - the other end of the same relation.</param>
+    /// <returns>Whether the chord may leave this port as it stands.</returns>
+    public static bool LeavesAtAngle(GraphEdgePort port, GraphPoint target)
+    {
+        ArgumentNullException.ThrowIfNull(port);
+
+        var (dx, dy) = (target.X - port.Point.X, target.Y - port.Point.Y);
+        var length = Math.Sqrt((dx * dx) + (dy * dy));
+
+        return length == 0
+            || ((port.OutwardX * dx) + (port.OutwardY * dy)) / length >= GraphGeometryContract.MinimumApproachSine;
+    }
+
+    /// <summary>
     /// Whether a segment passes through a card, grown by the given clearance. Touching the grown border counts
     /// as a hit. A negative clearance shrinks the card instead, which is how the two cards a relation joins are
     /// held to their border: their port lies on it, so the stroke has to touch them.

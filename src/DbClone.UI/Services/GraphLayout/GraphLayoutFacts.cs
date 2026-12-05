@@ -20,6 +20,12 @@ namespace DbClone.UI.Services.GraphLayout;
 /// <param name="Seeds">What every seed of every component did, in one line.</param>
 /// <param name="ClusteredComponents">How many components used the clustered seed; 0 when none did.</param>
 /// <param name="Clusters">The total number of clusters drawn across all clustered components.</param>
+/// <param name="ReaderComponents">
+/// How many components the reader's own picture won, 0 when the page stated no places or his draft won nothing
+/// (refactor 24, D4). The arrangement's own name cannot answer this: a graph of several components is named
+/// <c>assembled</c> whatever won the parts it joins.
+/// </param>
+/// <param name="Components">How many components the graph has, the denominator of that figure.</param>
 internal sealed record GraphLayoutFacts(
     string Arrangement,
     int Tables,
@@ -32,7 +38,9 @@ internal sealed record GraphLayoutFacts(
     int BusiestRelations,
     string Seeds,
     int ClusteredComponents,
-    int Clusters)
+    int Clusters,
+    int ReaderComponents,
+    int Components)
 {
     /// <summary>Takes the facts of a chosen layout from the search that chose it.</summary>
     /// <param name="chosen">The layout the search picked.</param>
@@ -81,7 +89,11 @@ internal sealed record GraphLayoutFacts(
             ends[busiest],
             SeedLine(outcome.Reports),
             clusteredComponents,
-            totalClusters);
+            totalClusters,
+            // Counted from the per-component winners rather than from the chosen candidate's name, which is the
+            // assembled picture's and says nothing about who won the parts of it (plan D4, review E4).
+            outcome.Reports.Count(report => report.Won && report.Name == GraphReaderSeed.SeedName),
+            profile.ComponentNodes.Count);
     }
 
     private static (int ClusteredComponents, int Clusters) MeasureClusters(

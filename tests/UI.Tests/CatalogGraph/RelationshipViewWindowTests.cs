@@ -1,6 +1,7 @@
 using System.Reflection;
 
 using DbClone.Application.Relationship;
+using DbClone.UI.Services.GraphLayout;
 using DbClone.UI.Services.Relationship;
 using DbClone.UI.Views;
 
@@ -12,12 +13,13 @@ namespace UI.Tests.CatalogGraph;
 /// What the viewer does with the one thing its document tells it: which clusters the reader left switched
 /// off. A chip is a display state, so every message the page sends is answered on the page — no selection asks
 /// the host for a picture, and the cards the reader carried stay exactly where he put them (refactor 23, D1).
-/// The window asks for a new picture at one moment only: the button he presses to close the hole a hide left.
+/// The window asks for a new picture at one moment only: the button he presses to arrange the screen again, whether
+/// he left a hole for it to close or carried cards for it to weigh (refactor 24, D-24-8).
 /// </summary>
 public sealed class RelationshipViewWindowTests
 {
     [Fact]
-    public void A_chip_message_asks_the_host_for_no_picture_and_the_button_reads_the_screen_alone()
+    public void A_chip_message_asks_the_host_for_no_picture_and_the_button_reads_no_screen_state()
     {
         // Arrange — the reader switched a chip off, switched it back on, or said nothing, on a page drawn for
         // the whole catalog and on a page drawn for a selection. After D1 both documents carry every table, so
@@ -29,17 +31,15 @@ public sealed class RelationshipViewWindowTests
             .GetMethod("RebuildRequested", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
             .Should().BeNull("a chip names no table the document lacks, so nothing is left to ask a rebuild about");
 
-        // Assert — the surviving decision is posed on the screen state and on nothing else: one argument, and
-        // the served selection that used to be its second one no longer exists on the placement either.
-        var decision = typeof(RelationshipViewWindow).GetMethod(
-            nameof(RelationshipViewWindow.CanReArrange),
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-        decision.GetParameters().Should().HaveCount(1, "the page's own selection is all the button decision reads");
-
-        // Assert — it answers for every selection the page can state.
-        RelationshipViewWindow.CanReArrange(Chips()).Should().BeFalse("there is no hole to close");
-        RelationshipViewWindow.CanReArrange(Chips(2)).Should().BeTrue();
-        RelationshipViewWindow.CanReArrange(Chips(0, 2, 5)).Should().BeTrue();
+        // Assert — and deleted the same way is the decision that kept the button dark until a chip was off
+        // (refactor 24, D-24-8). The operator's rule of 2026-12-04: a picture he carried by hand is worth
+        // arranging again whether or not he left a hole, and a command he can see but is refused for hiding
+        // nothing is the worse offer. What the press does is decided at the drawing instead. Both shapes are
+        // searched — the retired decision was a static one, and a static-only probe would pass on it coming
+        // back as an instance member.
+        const BindingFlags AnyMember = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        typeof(RelationshipViewWindow).GetMethod("CanReArrange", AnyMember)
+            .Should().BeNull("the offer reads the document on screen, and no screen state at all");
     }
 
     [Fact]
@@ -81,6 +81,32 @@ public sealed class RelationshipViewWindowTests
     }
 
     [Fact]
+    public void The_status_line_says_whose_hand_the_cards_stay_in()
+    {
+        // Arrange — a page whose groups the reader's own draft won, a page where it won only some of them, and a
+        // page nobody handed over. The arrangement's headline cannot tell these apart: several groups are named
+        // "assembled" whoever won the parts it joins (refactor 24, D4, review E4).
+        var whole = Built(facts: KeptFacts(kept: 1, total: 1));
+        var part = Built(facts: KeptFacts(kept: 2, total: 3));
+        var none = Built(facts: KeptFacts(kept: 0, total: 3));
+        var plainButKept = Built(rough: true, facts: KeptFacts(kept: 1, total: 1));
+
+        // Act & Assert — the claim is the words' own phrase, led by the gesture the reader made.
+        RelationshipViewWindow.Verdict(whole, RelationshipArrangementWords.ReArrangedLead)
+            .Should().Be($"Re-arranged: {RelationshipArrangementWords.CardsWherePlaced}.");
+        RelationshipViewWindow.Verdict(part, RelationshipArrangementWords.ReArrangedLead)
+            .Should().Contain(RelationshipArrangementWords.SomeCardsWherePlaced(2, 3));
+        RelationshipViewWindow.Verdict(none, RelationshipArrangementWords.ReArrangedLead)
+            .Should().BeNull("a picture no hand shaped says nothing about a hand");
+        RelationshipViewWindow.Verdict(plainButKept, RelationshipArrangementWords.ReArrangedLead)
+            .Should().Contain(RelationshipArrangementWords.CardsWherePlaced)
+            .And.Contain(RelationshipArrangementWords.PlainArrangement, "both claims stand, so the line carries both");
+
+        // And the line an untouched picture used to print is still printed: no facts, no claim about a hand.
+        RelationshipViewWindow.Verdict(Built(), RelationshipArrangementWords.ReArrangedLead).Should().BeNull();
+    }
+
+    [Fact]
     public void The_address_a_picture_is_served_at_states_the_camera_and_no_card_place()
     {
         // Assert — the camera still arrives through the address, because the document is served under a new
@@ -107,8 +133,9 @@ public sealed class RelationshipViewWindowTests
     /// <summary>The result of drawing the held origin again for another selection.</summary>
     /// <param name="degraded">Whether the search ran out of time before it refined the picture.</param>
     /// <param name="rough">Whether the picture is the arrangement of last resort.</param>
+    /// <param name="facts">What the arrangement decided; null when it measured nothing.</param>
     /// <returns>The built result.</returns>
-    private static RelationshipDocumentResult Built(bool degraded = false, bool rough = false) =>
+    private static RelationshipDocumentResult Built(bool degraded = false, bool rough = false, GraphLayoutFacts? facts = null) =>
         RelationshipDocumentResult.Success(
             new RelationshipDocument(
                 new GraphViewOrigin(
@@ -119,10 +146,13 @@ public sealed class RelationshipViewWindowTests
                     FormatVersion: 3),
                 "<!DOCTYPE html>"),
             degraded,
-            rough);
+            rough,
+            facts);
 
-    /// <summary>A cluster selection, stated the way the window states one.</summary>
-    /// <param name="indexes">The chips switched off.</param>
-    /// <returns>The selection.</returns>
-    private static IReadOnlySet<int> Chips(params int[] indexes) => indexes.ToHashSet();
+    /// <summary>An arrangement's account of a picture, with only the reader's share of it filled in.</summary>
+    /// <param name="kept">How many groups stand where he placed them.</param>
+    /// <param name="total">How many groups the page holds.</param>
+    /// <returns>The facts.</returns>
+    private static GraphLayoutFacts KeptFacts(int kept, int total) =>
+        new("assembled", 8, 6, 0, 0, 900, 700, "test_schema.test_table0000", 2, string.Empty, 0, 0, kept, total);
 }

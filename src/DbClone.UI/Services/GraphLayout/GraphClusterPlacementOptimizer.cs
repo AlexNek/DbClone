@@ -2,7 +2,9 @@ namespace DbClone.UI.Services.GraphLayout;
 
 /// <summary>
 /// Improves a separated placement through group, branch and card moves. Crossings and obscured relations
-/// may not increase; stars may change sectors and use longer arrows to clear individual obstructions.
+/// may not increase; stars may change sectors and use longer arrows to clear individual obstructions. A spoke
+/// that no border of its own card can leave at the contract angle is held above all of that: it is a relation the
+/// picture cannot draw at all, and the search that removes one is allowed to pay a crossing for it.
 /// Ranked placements retain their local regions, order and length ceilings.
 /// </summary>
 internal sealed class GraphClusterPlacementOptimizer
@@ -110,7 +112,7 @@ internal sealed class GraphClusterPlacementOptimizer
     }
 
     private bool Move(IReadOnlyList<int> members, IReadOnlyList<GraphPoint> moves, bool wholeGroup,
-        ref (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
+        ref (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
     {
         var original = members.Select(node => _cards[node]).ToArray();
         var best = new GraphPoint(0, 0);
@@ -156,20 +158,21 @@ internal sealed class GraphClusterPlacementOptimizer
         return best.X != 0 || best.Y != 0;
     }
 
-    private bool Improves(
-        (int Blocked, int Crossings, int Obstructions, double Length, double Longest) trial,
-        (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost) =>
+    private bool Improves((int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) trial,
+        (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost) =>
         _hub is not null
-            ? trial.Blocked <= cost.Blocked && trial.Crossings <= cost.Crossings
-                && (trial.Blocked < cost.Blocked || trial.Crossings < cost.Crossings || trial.Obstructions < cost.Obstructions
-                    || (trial.Length <= cost.Length + Tolerance && trial.Longest <= cost.Longest + Tolerance))
+            ? (trial.Angle < cost.Angle
+                || trial.Angle == cost.Angle && trial.Blocked <= cost.Blocked && trial.Crossings <= cost.Crossings
+                    && (trial.Blocked < cost.Blocked || trial.Crossings < cost.Crossings || trial.Obstructions < cost.Obstructions
+                        || (trial.Length <= cost.Length + Tolerance && trial.Longest <= cost.Longest + Tolerance)))
                 && trial.CompareTo(cost) < 0
-            : trial.Blocked <= cost.Blocked && trial.Crossings <= cost.Crossings
-                && trial.Length <= cost.Length + Tolerance && trial.Longest <= cost.Longest + Tolerance
-                && (trial.Blocked, trial.Crossings, trial.Length, trial.Longest)
-                    .CompareTo((cost.Blocked, cost.Crossings, cost.Length, cost.Longest)) < 0;
+            : trial.Angle < cost.Angle
+                || trial.Angle == cost.Angle && trial.Blocked <= cost.Blocked && trial.Crossings <= cost.Crossings
+                    && trial.Length <= cost.Length + Tolerance && trial.Longest <= cost.Longest + Tolerance
+                    && (trial.Blocked, trial.Crossings, trial.Length, trial.Longest)
+                        .CompareTo((cost.Blocked, cost.Crossings, cost.Length, cost.Longest)) < 0;
 
-    private bool Turn(IReadOnlyList<int> members, ref (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
+    private bool Turn(IReadOnlyList<int> members, ref (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
     {
         var original = members.Select(node => _cards[node]).ToArray();
         var centre = new GraphPoint(original.Average(card => card.Centre.X), original.Average(card => card.Centre.Y));
@@ -199,7 +202,7 @@ internal sealed class GraphClusterPlacementOptimizer
     }
 
     private bool Reorient(IReadOnlyList<int> members, int hub, IReadOnlyList<GraphPoint>? shape,
-        ref (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
+        ref (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
     {
         var original = members.Select(node => _cards[node]).ToArray();
         var centre = new GraphPoint(original.Average(card => card.Centre.X), original.Average(card => card.Centre.Y));
@@ -236,7 +239,7 @@ internal sealed class GraphClusterPlacementOptimizer
         return !best.SequenceEqual(original);
     }
 
-    private bool SwapRegions(ref (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
+    private bool SwapRegions(ref (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
     {
         var changed = false;
         var regions = _regions.Where(part => !part.Members.Contains(_hub!.Value)).ToArray();
@@ -276,7 +279,7 @@ internal sealed class GraphClusterPlacementOptimizer
         return changed;
     }
 
-    private bool SwapCards(int cluster, ref (int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
+    private bool SwapCards(int cluster, ref (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) cost)
     {
         var changed = false;
         var members = _clusters.Members[cluster];
@@ -485,17 +488,19 @@ internal sealed class GraphClusterPlacementOptimizer
     private bool IsCycle((int Child, int Parent) edge) =>
         _profile.Group[edge.Child] == _profile.Group[edge.Parent] && _profile.GroupSize[edge.Child] > 1;
 
-    private (int Blocked, int Crossings, int Obstructions, double Length, double Longest) Measure()
+    private (int Angle, int Blocked, int Crossings, int Obstructions, double Length, double Longest) Measure()
     {
         var ports = GraphPortAssigner.Assign(_cards, _profile.Edges);
         if (!ports.IsComplete)
         {
-            return (int.MaxValue, int.MaxValue, int.MaxValue, double.MaxValue, double.MaxValue);
+            return (int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, double.MaxValue, double.MaxValue);
         }
 
         var strokes = Enumerable.Range(0, _profile.Edges.Count)
             .Where(edge => _profile.Edges[edge].Child != _profile.Edges[edge].Parent)
-            .Select(edge => (Edge: _profile.Edges[edge], From: ports.Ends[edge]!.Child.Point, To: ports.Ends[edge]!.Parent.Point)).ToArray();
+            .Select(edge => (Ends: ports.Ends[edge]!, Edge: _profile.Edges[edge],
+                From: ports.Ends[edge]!.Child.Point, To: ports.Ends[edge]!.Parent.Point)).ToArray();
+        var angle = 0;
         var crossings = 0;
         var blocked = 0;
         var obstructions = 0;
@@ -508,6 +513,14 @@ internal sealed class GraphClusterPlacementOptimizer
             var distance = GraphGeometry.Distance(stroke.From, stroke.To);
             length += distance;
             longest = Math.Max(longest, distance);
+            // Neither end may leave its own border at the contract angle: that is not a crossing to live with or a
+            // length to shorten, it is a relation the router will refuse wherever it is dealt, so the arrangement
+            // owes it. Counted here because this is the last place that still chooses where the card stands.
+            if (!GraphGeometry.LeavesAtAngle(stroke.Ends.Child, stroke.To)
+                || !GraphGeometry.LeavesAtAngle(stroke.Ends.Parent, stroke.From))
+            {
+                angle++;
+            }
             var blockers = _cards.Count(card => card.NodeIndex != stroke.Edge.Child && card.NodeIndex != stroke.Edge.Parent
                 && GraphGeometry.SegmentHitsCardEnvelope(stroke.From, stroke.To, card));
             // Clearing one of several cards must make progress even before the entire stroke is clear.
@@ -523,7 +536,7 @@ internal sealed class GraphClusterPlacementOptimizer
             }
         }
 
-        return (blocked, crossings, obstructions, length, longest);
+        return (angle, blocked, crossings, obstructions, length, longest);
     }
 
     private GraphPoint OwnCentre((int Child, int Parent) edge, int cluster) =>

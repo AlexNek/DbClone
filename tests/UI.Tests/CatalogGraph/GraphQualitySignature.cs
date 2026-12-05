@@ -32,6 +32,15 @@ internal static class GraphQualitySignature
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
 
+    /// <summary>
+    /// The same kind of invariant fingerprint over a surface written as text: a page block whose every glyph
+    /// counts, so a moved card, a re-routed arrow or a changed island is a different value.
+    /// </summary>
+    /// <param name="text">The surface as emitted.</param>
+    /// <returns>The fingerprint.</returns>
+    public static string Of(string text) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
     private static void Add(StringBuilder text, params double[] values)
     {
         foreach (var value in values)

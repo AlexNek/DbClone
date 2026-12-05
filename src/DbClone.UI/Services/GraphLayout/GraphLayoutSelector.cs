@@ -72,6 +72,13 @@ internal sealed class GraphLayoutSelector
     /// </summary>
     private const int MaximumCheapEvaluations = 12_000;
 
+    /// <summary>
+    /// The name the clustered draft carries into the contest. It is the one shape the last-resort picture cannot
+    /// rebuild cheaply, so the fallback recognises it by name: once a reader's draft can join the list, no fixed
+    /// ordinal marks it (plan D4, review W2).
+    /// </summary>
+    private const string ClusteredSeedName = "clustered";
+
     private readonly GraphLayoutRepair _repair = new();
     private readonly GraphLayoutRepair _probe = new(0);
 
@@ -97,13 +104,19 @@ internal sealed class GraphLayoutSelector
     /// Whether the clustered seed is generated. The nested per-cluster contest passes <c>false</c> to avoid
     /// infinite recursion; the top-level call leaves it at the default <c>true</c>.
     /// </param>
+    /// <param name="reader">
+    /// The whole-graph draft of the picture the reader left on the page, which joins each component's contest
+    /// ahead of the generated shapes (refactor 24, D1). Null when the page states no places, and the run is
+    /// exactly the one this method made before.
+    /// </param>
     /// <returns>The chosen layout and one report per seed of every component.</returns>
     public GraphSelectionOutcome Select(
         GraphLayoutProfile profile,
         GraphEvaluationBudget? budget = null,
         CancellationToken cancellation = default,
         TimeSpan? timeLimit = null,
-        bool clustering = true)
+        bool clustering = true,
+        GraphDraftLayout? reader = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -121,6 +134,7 @@ internal sealed class GraphLayoutSelector
         var sliced = false;
         var failed = false;
         var nearest = -1;
+        var nearestName = (string?)null;
         var nearestFailures = int.MaxValue;
 
         // The watchdog rides the caller's token, so every phase boundary and every inner search that already
@@ -158,7 +172,9 @@ internal sealed class GraphLayoutSelector
                 {
                     try
                     {
-                        best = SolveComponent(sub, component, budget, reports, progress, watchdog.Token, true, Left(watch, limit), clustering);
+                        best = SolveComponent(
+                            sub, component, budget, reports, progress, watchdog.Token,
+                            true, Left(watch, limit), clustering, reader);
                     }
                     catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
                     {
@@ -176,6 +192,11 @@ internal sealed class GraphLayoutSelector
                 if (progress.NearestFailures < nearestFailures)
                 {
                     (nearest, nearestFailures) = (progress.NearestOrdinal, progress.NearestFailures);
+                    // The name and not just the place: a component seeds from its own re-based reader draft, so
+                    // its ordinals are not the whole graph's (review W2).
+                    nearestName = progress.NearestOrdinal >= 0 && progress.NearestOrdinal < progress.Seeds.Count
+                        ? progress.Seeds[progress.NearestOrdinal].Name
+                        : null;
                 }
 
                 if (best is null)
@@ -205,13 +226,14 @@ internal sealed class GraphLayoutSelector
             // reported as rough, in the arrangement that came nearest — a ring stays a ring around the table
             // many tables name — so the warning is beside the picture the search believed in most.
             // A component's seeds are its own; the last-resort picture covers the whole graph, so the shape is
-            // asked for from the whole graph by the place the seed holds in the fixed seed order.
-            // The clustered draft (ordinal 5) cannot be reconstructed cheaply, so the rough fallback uses
+            // asked for from the whole graph. It is asked for by the name the seed carries and not by the place
+            // it held in the failing component's list: once a reader draft can join that list, and once each
+            // component holds its own re-based copy of it, the two orders are no longer the same order.
+            // The clustered draft cannot be reconstructed cheaply, so the rough fallback uses
             // the plain graph-wide placement when it is nearest; otherwise the seed shape is rebuilt without clustering.
-            const int clusteredOrdinal = GraphSearchBudget.MaximumDraftSeeds - 1;
-            var plain = nearest < 0 || nearest == clusteredOrdinal
-                ? GraphRoughLayout.Of(profile)
-                : GraphRoughLayout.Of(profile, GraphDraftSeeds.Generate(profile, default, nearest + 1, clustering: false)[nearest]);
+            var plain = NearestShape(profile, nearest, nearestName, reader) is { } shape
+                ? GraphRoughLayout.Of(profile, shape)
+                : GraphRoughLayout.Of(profile);
 
             return new GraphSelectionOutcome(plain, reports, budget.Used, false, degraded, IsRough: true, WasTimeSliced: sliced);
         }
@@ -239,13 +261,50 @@ internal sealed class GraphLayoutSelector
 
             try
             {
-                return SolveComponent(sub, component, budget, reports, progress, cancellation, refine: false, TimeSpan.Zero, clustering, cheapDeadline.Token);
+                return SolveComponent(sub, component, budget, reports, progress, cancellation, refine: false, TimeSpan.Zero, clustering, reader, cheapDeadline.Token);
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
                 return progress.Best;
             }
         }
+    }
+
+    /// <summary>
+    /// The whole-graph shape the last-resort picture rebuilds for the seed that came nearest, or
+    /// <see langword="null"/> when there is no shape to rebuild and the plain graph-wide placement stands.
+    /// </summary>
+    /// <param name="profile">The whole graph's facts, which the rough picture is drawn over.</param>
+    /// <param name="nearestOrdinal">Where the nearest seed stood in its own component's list.</param>
+    /// <param name="nearestName">What that seed was named, the only thing the two lists agree on.</param>
+    /// <param name="reader">The whole-graph reader draft <see cref="Select"/> was handed.</param>
+    /// <returns>The shape to draw the rough picture in.</returns>
+    private static GraphDraftLayout? NearestShape(
+        GraphLayoutProfile profile,
+        int nearestOrdinal,
+        string? nearestName,
+        GraphDraftLayout? reader)
+    {
+        // No seed came nearer than nothing, and the clustered draft is the one shape the cheap path cannot
+        // rebuild — its placement cost is what fired the watchdog — so both answer with the plain placement.
+        if (nearestOrdinal < 0 || nearestName is null || nearestName == ClusteredSeedName)
+        {
+            return null;
+        }
+
+        // The reader's shape is not reconstructible from a profile: it exists only as the draft the page's
+        // places built, so the carried copy is the whole answer (plan D1).
+        if (nearestName == GraphReaderSeed.SeedName)
+        {
+            return reader;
+        }
+
+        // A generated shape is still rebuilt by position within the generated list; the reader's draft, when the
+        // contest holds one, stands ahead of it and shifts that position by exactly one. The branch above means
+        // a reader-named ordinal never reaches here, so the shifted position is never negative.
+        var ordinal = reader is null ? nearestOrdinal : nearestOrdinal - 1;
+
+        return GraphDraftSeeds.Generate(profile, default, ordinal + 1, clustering: false)[ordinal];
     }
 
     private GraphLayoutCandidate? SolveComponent(
@@ -258,6 +317,7 @@ internal sealed class GraphLayoutSelector
         bool refine,
         TimeSpan left,
         bool clustering,
+        GraphDraftLayout? reader,
         CancellationToken repairDeadline = default)
     {
         var profile = sub.Profile;
@@ -270,11 +330,16 @@ internal sealed class GraphLayoutSelector
             // has radial and the force variants available for the cheap probe and repair. The clustered seed
             // is excluded on the degraded path because its placement cost triggered the watchdog in the first
             // place; including it again would repeat the timeout without adding a viable fallback.
+            // The reader's draft is carried down from the whole graph and re-based here, because the repair
+            // reads a draft positionally against this component's own numbering (plan D1, review E3).
             var generated = GraphDraftSeeds.Generate(
                 profile, cancellation, GraphSearchBudget.MaximumDraftSeeds,
-                budget, () => left, refine && clustering);
+                budget, () => left, refine && clustering, GraphReaderSeed.Rebase(reader, sub));
 
-            // One card has one arrangement: the other seeds would draw the same thing four more times.
+            // One card has one arrangement: the other seeds would draw the same thing four more times. When the
+            // reader left a place for it, that place is the one it is drawn at — a single card has one
+            // arrangement whichever seed is told, so taking the head of the list is the intent and not a
+            // side effect of the prepend (plan D4, review W2).
             progress.Seeds.AddRange(profile.NodeCount == 1 ? generated.Take(1) : generated);
         }
 

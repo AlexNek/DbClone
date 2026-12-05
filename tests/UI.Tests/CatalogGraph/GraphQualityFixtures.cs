@@ -40,6 +40,86 @@ internal static class GraphQualityFixtures
     /// </summary>
     public const string Ring = "ring";
 
+    /// <summary>
+    /// The shape of the catalog the reader arranges by hand: 55 tables across two schemas, 76 relations, one
+    /// self-reference, one table carrying 30 relation ends and 8 tables no relation reaches. It is kept out of
+    /// <see cref="Names"/> because it is not one of the measured fixtures; it is the shape refactor 24's
+    /// predictions are scored on, and it is built by <see cref="WideFanView"/> rather than by the name-switched
+    /// builders, which state one schema for every table.
+    /// </summary>
+    public const string WideFan = "wide-fan";
+
+    /// <summary>The schema the wide-fan shape puts its one unreached table in.</summary>
+    public const string WideFanSchemaA = "test_schema_a";
+
+    /// <summary>The schema the wide-fan shape puts the other 54 tables in.</summary>
+    public const string WideFanSchemaB = "test_schema_b";
+
+    /// <summary>The node the wide-fan shape's hub is: 29 relations point at it from 29 distinct tables.</summary>
+    public const int WideFanHub = 50;
+
+    /// <summary>The wide-fan shape's graph, analyzed.</summary>
+    /// <returns>The 55-table, 76-relation model the reader's picture was drawn from.</returns>
+    public static CatalogGraphModel WideFanModel() => new CatalogGraphAnalyzer().Analyze(WideFanView());
+
+    /// <summary>
+    /// The wide-fan shape as the reader hands it over: two schemas, the hub at <see cref="WideFanHub"/>, the
+    /// relations in the order the saved page states them.
+    /// </summary>
+    /// <returns>The view the document pipeline starts from.</returns>
+    public static RelationshipGraphView WideFanView()
+    {
+        var fixture = CatalogGraphFixture.Create();
+        for (var node = 0; node < WideFanCount; node++)
+        {
+            fixture.Table(WideFanSchema(node), TableName(node), 0);
+        }
+
+        var edges = WideFanRelations;
+        for (var edge = 0; edge < edges.Length; edge++)
+        {
+            var (child, parent) = edges[edge];
+            fixture.Edge(WideFanId(child), WideFanId(parent), "test_fk" + edge.ToString("D4", CultureInfo.InvariantCulture), ["test_parent_id"]);
+        }
+
+        return fixture.Build();
+    }
+
+    /// <summary>The wide-fan shape's layout facts, sized exactly as the engine sizes them.</summary>
+    /// <returns>The graph facts the selector works on.</returns>
+    public static GraphLayoutProfile WideFanProfile() => Sized(WideFanModel());
+
+    /// <summary>The table reference of the wide-fan shape's node, in its own two-schema split.</summary>
+    /// <param name="node">The node's index in the shape's own order.</param>
+    /// <returns>The catalog reference the placement is keyed on.</returns>
+    public static string WideFanId(int node) => CatalogGraphFixture.TableId(WideFanSchema(node), TableName(node));
+
+    /// <summary>Which of the two schemas holds the wide-fan shape's node: one table in the first, the rest in the second.</summary>
+    /// <param name="node">The node's index in the shape's own order.</param>
+    /// <returns>The schema name the table is declared under.</returns>
+    public static string WideFanSchema(int node) => node == 0 ? WideFanSchemaA : WideFanSchemaB;
+
+    /// <summary>How many tables the wide-fan shape states.</summary>
+    public const int WideFanCount = 55;
+
+    /// <summary>
+    /// The wide-fan shape's relations as (child, parent) node indexes, transcribed in the order the saved page
+    /// states them: 76 of them, one self-reference, and 29 pointing at <see cref="WideFanHub"/> from 29 distinct
+    /// tables. Two of them join the same pair of tables, which is why the identity a route is kept by is a queue
+    /// and not a dictionary.
+    /// </summary>
+    public static readonly (int Child, int Parent)[] WideFanRelations =
+    [
+        (3, 50), (4, 50), (5, 50), (5, 53), (6, 50), (7, 50), (8, 50), (13, 3), (13, 18), (14, 6),
+        (14, 18), (15, 50), (16, 15), (16, 18), (17, 18), (17, 26), (18, 10), (18, 50), (19, 50), (20, 21),
+        (20, 22), (21, 50), (23, 21), (23, 22), (24, 50), (25, 26), (25, 26), (26, 26), (26, 50), (27, 18),
+        (28, 22), (29, 4), (29, 8), (29, 50), (30, 50), (31, 18), (31, 19), (31, 32), (31, 50), (32, 36),
+        (32, 50), (33, 15), (33, 18), (33, 36), (33, 50), (34, 35), (34, 36), (35, 50), (36, 50), (37, 36),
+        (37, 50), (38, 53), (39, 15), (39, 18), (39, 50), (39, 54), (41, 50), (41, 53), (43, 15), (43, 36),
+        (43, 44), (43, 50), (45, 18), (45, 43), (45, 50), (46, 22), (46, 50), (47, 50), (48, 50), (49, 50),
+        (49, 53), (50, 4), (52, 42), (52, 53), (54, 36), (54, 50),
+    ];
+
     public static CatalogGraphModel Model(string name) => new CatalogGraphAnalyzer().Analyze(View(name));
 
     /// <summary>The graph a named fixture states, as the reader hands it over, before it is analyzed.</summary>

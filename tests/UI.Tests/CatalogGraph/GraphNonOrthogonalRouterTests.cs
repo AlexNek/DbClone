@@ -328,6 +328,60 @@ public sealed class GraphNonOrthogonalRouterTests
         result.Routes.Should().OnlyContain(route => route == null);
     }
 
+    [Fact]
+    public void A_peer_beside_a_wide_card_is_refused_at_its_own_border_and_said_as_a_placement_debt()
+    {
+        // Five peers stand nearly level with one wide card, and a 40 px card owns two lateral ports per side
+        // whatever its width. The relations the lateral borders serve leave admissibly; the ones dealt on a long
+        // border leave *along* it, and a chord that leaves along its own border is not a relation the router can
+        // draw somewhere else — it is travel the placement owes (refactor 26, D1). Nothing stands on those ways, so
+        // neither a card nor a stroke may be blamed for them, and "no candidate" would read as a search that gave
+        // up rather than a debt with a computable size.
+        var cards = new[] { Card(0, 0, 0, 250) }
+            .Concat(Enumerable.Range(1, 5).Select(node => Card(node, node * 3000d, (node * 100d) - 200d)))
+            .ToArray();
+        var edges = Enumerable.Range(1, 5).Select(node => (node, 0)).ToArray();
+
+        var assignment = GraphPortAssigner.Assign(cards, edges);
+        assignment.IsComplete.Should().BeTrue("every port is dealt — the shortage is the angle, not the border");
+
+        var result = Route(cards, edges);
+
+        var refused = result.Failures.Where(failure => failure.Kind == ERouteFailureKind.PortApproachUnreachable).ToArray();
+        refused.Should().NotBeEmpty("a peer level with a card cannot be served by a border whose normal is vertical");
+        foreach (var failure in refused)
+        {
+            failure.BlockingCards.Should().BeEmpty($"relation {failure.EdgeIndex} has nothing standing on its way");
+            failure.BlockingRoutes.Should().BeEmpty($"relation {failure.EdgeIndex} is refused by its border, not by a stroke");
+        }
+
+        result.Failures.Should().OnlyContain(
+            failure => failure.Kind == ERouteFailureKind.PortApproachUnreachable,
+            "an angle refusal is never filed as a collision, an overlap or a search that ran out");
+    }
+
+    [Fact]
+    public void A_border_that_is_genuinely_full_still_reports_its_capacity_and_not_the_angle()
+    {
+        // The same stand of level peers, on a card with more ends than its borders hold in total — four lateral
+        // ports and four on each 72 px long border, twelve against fourteen. Here the fact is that a border has no
+        // port left to hand out, and that is what must keep being said: renaming it as an unreachable approach
+        // would send the repair to move a card when the answer is to widen it (refactor 26, D1's second half).
+        var cards = new[] { Card(0, 0, 0, 72) }
+            .Concat(Enumerable.Range(1, 14).Select(node => Card(node, node * 3000d, (node * 100d) - 200d)))
+            .ToArray();
+        var edges = Enumerable.Range(1, 14).Select(node => (node, 0)).ToArray();
+
+        var assignment = GraphPortAssigner.Assign(cards, edges);
+
+        assignment.IsComplete.Should().BeFalse("a 72 px card owns twelve ports between its four borders");
+        assignment.Failures.Should().OnlyContain(failure => failure.Kind == ERouteFailureKind.PortCapacity);
+
+        // The claim is made at the dealer and not at the router, because a picture this incomplete is never handed
+        // to the router at all (`An_incomplete_port_assignment_is_returned_as_its_capacity_failures_without_routes`
+        // pins that) — so asserting an angle kind absent there could not fail, and would prove nothing.
+    }
+
     private static GraphRoutingResult Route(NodePlacement[] cards, (int Child, int Parent)[] edges)
     {
         var profile = GraphLayoutProfile.Create(cards.Select(card => card.Width).ToArray(), edges);

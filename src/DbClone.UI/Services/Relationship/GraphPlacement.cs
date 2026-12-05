@@ -3,11 +3,11 @@ using System.Text.Json;
 namespace DbClone.UI.Services.Relationship;
 
 /// <summary>
-/// The reader's own work on a picture: where every card it holds is painted, and which clusters the page
-/// states are off. A hand move lives in the live document alone, so it is the viewer that keeps it across a
-/// document that is legitimately new — a re-read or a re-arrangement (refactor 22, D3, D4). A chip is display
-/// state the page answers on its own, so the selection travels with the cards and asks the viewer for no
-/// document (refactor 23, D1).
+/// The reader's own work on a picture: where every card it holds is painted, how many of them a hand
+/// carried, and which clusters the page states are off. A hand move lives in the live document alone, so it
+/// is the viewer that keeps it across a document that is legitimately new — a re-read or a re-arrangement
+/// (refactor 22, D3, D4). A chip is display state the page answers on its own, so the selection travels with
+/// the cards and asks the viewer for no document (refactor 23, D1).
 /// </summary>
 /// <remarks>
 /// A card is named by the catalog's own reference for its table and by the place it was <em>painted</em>
@@ -19,9 +19,15 @@ namespace DbClone.UI.Services.Relationship;
 /// </remarks>
 /// <param name="Cards">The placed cards, by table reference.</param>
 /// <param name="ScreenChips">The clusters the page itself states are switched off.</param>
+/// <param name="Moved">
+/// How many of those places a hand carried, as the page states it. The count rides with the places because
+/// the page answers with one entry per card whether he touched any of them or not, and only the cards he
+/// carried are his own work rather than the arrangement's drawing handed back to it (refactor 24, D2).
+/// </param>
 internal sealed record GraphPlacement(
     IReadOnlyDictionary<string, (double X, double Y)> Cards,
-    IReadOnlySet<int> ScreenChips)
+    IReadOnlySet<int> ScreenChips,
+    int Moved = 0)
 {
     /// <summary>The selection that switches nothing off.</summary>
     private static readonly IReadOnlySet<int> NoChips = new HashSet<int>();
@@ -36,7 +42,9 @@ internal sealed record GraphPlacement(
     /// <summary>
     /// Reads the page's own answer, which its script states as <c>{"cards":[["table:public.orders",120.5,64],…]}</c>.
     /// A statement of any other shape is refused whole rather than guessed at, and a page with nothing
-    /// placed answers with an empty list, which is a placement and not a failure.
+    /// placed answers with an empty list, which is a placement and not a failure. The answer states places
+    /// and no count: how many of them a hand carried is asked of the page beside this read, and only on the
+    /// re-arrangement path (refactor 24, D2, review E7), so what comes back here has carried nothing.
     /// </summary>
     /// <param name="json">The value the document's script answered with.</param>
     /// <param name="placement">The cards the page states.</param>
@@ -128,7 +136,8 @@ internal sealed record GraphPlacement(
     /// The entries as they stand once a page has answered with its own. What the page states wins, because
     /// that is where the reader left the card; an entry the page holds no card for waits on, because a
     /// cluster the document was drawn without is not a table the catalog lost — it comes back with the
-    /// cluster (D4, D5).
+    /// cluster (D4, D5). The count is no part of that merge: what a hand carried is read off the page that
+    /// answered, and the caller states it on the placement it keeps from then on (refactor 24, D2).
     /// </summary>
     /// <param name="stated">The cards a page just stated about itself.</param>
     /// <returns>The placement the viewer keeps from now on.</returns>

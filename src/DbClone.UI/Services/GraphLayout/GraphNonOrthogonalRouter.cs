@@ -256,6 +256,7 @@ internal sealed class GraphNonOrthogonalRouter
         var cards = new SortedSet<int>();
         var strokes = new SortedSet<int>();
         var explored = new List<int>();
+        var refusedAtTheAngle = false;
 
         foreach (var candidate in candidates)
         {
@@ -273,6 +274,7 @@ internal sealed class GraphNonOrthogonalRouter
             {
                 foreach (var failure in check.Failures)
                 {
+                    refusedAtTheAngle |= failure.Kind == ERouteFailureKind.InvalidPortApproach;
                     cards.UnionWith(failure.BlockingCards);
                     strokes.UnionWith(failure.BlockingRoutes);
                 }
@@ -319,8 +321,11 @@ internal sealed class GraphNonOrthogonalRouter
             }
         }
 
+        // Nothing stood on the way and the only complaint was the angle: that is a debt the placement owes, and it
+        // is said as itself, because "no candidate" reads to the repair as a search that simply gave up.
         var kind = cards.Count > 0 && strokes.Count == 0 ? ERouteFailureKind.CardCollision
             : strokes.Count > 0 && cards.Count == 0 ? ERouteFailureKind.StrokeOverlap
+            : refusedAtTheAngle ? ERouteFailureKind.PortApproachUnreachable
             : ERouteFailureKind.NoCandidate;
 
         return (null, null, new RouteFailure(edge, kind, cards.ToArray(), strokes.ToArray(), explored));

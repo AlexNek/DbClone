@@ -131,6 +131,14 @@ public sealed class RelationshipViewFeedbackSourceTests
         var toolbar = SourceText.MethodBody(WindowCode, "private void UpdateToolbar()");
         toolbar.Should().Contain("idle && _reRead is not null");
         toolbar.Should().Contain("idle && _reshape is not null", "the wait darkens the button the other action runs");
+
+        // Assert — and the two offers read the same thing, the document on screen. Which clusters are switched off
+        // decides what a re-arrangement draws, never whether the reader may ask for one (refactor 24, D-24-8): the
+        // rule that darkened the button over a whole screen is deleted rather than made to answer true, so no
+        // second call site can bring the hole condition back.
+        toolbar.Should().Contain("ReArrangeButton.IsEnabled = idle && _reshape is not null;", "the offer is the document alone");
+        toolbar.Should().NotContain("ScreenChips", "the button no longer reads the page's selection");
+
         SourceText.MethodBody(WindowCode, "private void OnWebMessage(")
             .Should().NotContain("ReArrangeButton.IsEnabled =", "a chip message cannot offer the button back mid-flight");
         SourceText.MethodBody(WindowCode, "private async Task ReReadAsync()")

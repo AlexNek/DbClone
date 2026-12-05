@@ -106,6 +106,42 @@ public sealed class GraphLayoutFactsTests
         facts.Clusters.Should().Be(0);
     }
 
+    [Fact]
+    public void A_picture_nobody_handed_says_that_no_part_of_it_came_from_a_hand()
+    {
+        // A chain of three tables, arranged without any places being stated: the shape is the engine's own.
+        var facts = new GraphLayoutEngine().Compute(Chain()).Facts!;
+
+        facts.Components.Should().Be(1, "three tables joined by two relations are one group of cards");
+        facts.ReaderComponents.Should().Be(0, "the page stated no places, so nobody's hand is in this picture");
+        facts.Seeds.Should().NotContain(GraphReaderSeed.SeedName);
+    }
+
+    [Fact]
+    public void A_picture_handed_its_own_places_reports_the_group_his_draft_won()
+    {
+        var model = Chain();
+        var profile = GraphAcceptanceCatalogs.Profile(model);
+        // The places handed back are the arrangement the engine itself makes for this chain, so his draft and the
+        // winner's are one shape: the tie is settled by the head of the list, and the head is his (plan D4).
+        var ranked = GraphRankedSeed.Place(profile);
+        var places = ranked.Nodes.ToDictionary(
+            card => model.Nodes[card.NodeIndex].Id,
+            card => (card.TopLeft.X, card.TopLeft.Y));
+
+        var facts = new GraphLayoutEngine().Compute(model, places).Facts!;
+
+        facts.ReaderComponents.Should().Be(1);
+        facts.Components.Should().Be(1);
+        facts.Arrangement.Should().Be(GraphReaderSeed.SeedName, "one component is named by the seed that won it");
+        facts.Seeds.Should().Contain(GraphReaderSeed.SeedName, "the log names the applicant beside the others");
+    }
+
+    /// <summary>Three tables joined in a chain, the smallest graph whose picture a hand can state.</summary>
+    /// <returns>The analyzed graph.</returns>
+    private static CatalogGraphModel Chain() =>
+        GraphAcceptanceCatalogs.Build([12, 12, 12], [(1, 0), (2, 1)]);
+
     private static CatalogGraphModel ModelOfTwoCliques()
     {
         var fixture = CatalogGraphFixture.Create();

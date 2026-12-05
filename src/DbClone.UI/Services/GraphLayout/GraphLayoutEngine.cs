@@ -24,6 +24,13 @@ namespace DbClone.UI.Services.GraphLayout;
 /// </remarks>
 internal sealed class GraphLayoutEngine
 {
+    /// <summary>
+    /// The picture of a caller who states no places. <see cref="GraphReaderSeed.Place"/> answers
+    /// <see langword="null"/> for it, so the delegating overload below runs the contest it always ran.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, (double X, double Y)> NoPlaces =
+        new Dictionary<string, (double X, double Y)>();
+
     /// <summary>Computes every card's position and every edge's route.</summary>
     /// <param name="model">The analyzed graph, and nothing else.</param>
     /// <param name="cancellation">The caller's own cancellation; it ends the request rather than degrading it.</param>
@@ -35,9 +42,34 @@ internal sealed class GraphLayoutEngine
     public GraphLayoutResult Compute(
         CatalogGraphModel model,
         CancellationToken cancellation = default,
+        TimeSpan? timeLimit = null) =>
+        Compute(model, NoPlaces, cancellation, timeLimit);
+
+    /// <summary>
+    /// Computes every card's position and every edge's route, with the reader's own picture entered as one more
+    /// candidate: the places he left on the page become a draft the same probe, repair, validation and scoring
+    /// judge as the six the engine makes (refactor 24, D1).
+    /// </summary>
+    /// <param name="model">The analyzed graph, which owns the table reference every place is keyed on.</param>
+    /// <param name="places">
+    /// Each table's top-left corner as the page states it, keyed by catalog reference. An empty dictionary — or
+    /// one that leaves any card of this graph unstated — hands the contest nothing, and the run is the one this
+    /// engine made before (plan D2).
+    /// </param>
+    /// <param name="cancellation">The caller's own cancellation; it ends the request rather than degrading it.</param>
+    /// <param name="timeLimit">
+    /// The watchdog, <see cref="GraphSearchBudget.MaximumElapsedLayoutTime"/> when omitted. It bounds the search
+    /// and not the picture: past it the answer is the cheapest complete arrangement, flagged degraded.
+    /// </param>
+    /// <returns>The picture, or the reason there is none.</returns>
+    public GraphLayoutResult Compute(
+        CatalogGraphModel model,
+        IReadOnlyDictionary<string, (double X, double Y)> places,
+        CancellationToken cancellation = default,
         TimeSpan? timeLimit = null)
     {
         ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(places);
 
         if (model.Nodes.Count == 0)
         {
@@ -63,7 +95,11 @@ internal sealed class GraphLayoutEngine
         }
 
         var profile = GraphLayoutProfile.From(model, widths);
-        var outcome = new GraphLayoutSelector().Select(profile, cancellation: cancellation, timeLimit: timeLimit);
+        // The draft is built here and not further down because this is the only method on the path that holds a
+        // model to join the references against: the selector and the seed list are each handed a profile, and a
+        // profile states no table reference at all (plan D1, review E10).
+        var outcome = new GraphLayoutSelector().Select(
+            profile, cancellation: cancellation, timeLimit: timeLimit, reader: GraphReaderSeed.Place(model, profile, places));
 
         if (outcome.Best is not { } best)
         {

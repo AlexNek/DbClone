@@ -78,6 +78,16 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     /// </summary>
     private const string PlacementExpression = "window.dbclonePlacement ? window.dbclonePlacement() : null";
 
+    /// <summary>
+    /// The third expression the viewer evaluates in the document, and only on the re-arrangement path: how
+    /// many cards a hand carried. The page states a place for every card it holds whether he moved one or
+    /// not, so this count is the only thing that tells his own work from the arrangement's drawing handed
+    /// back to it (refactor 24, D2). It is asked here rather than inside <see cref="ReadPlacementAsync"/>,
+    /// because a re-read calls that same reader and a re-read places nothing of its own (review E7).
+    /// </summary>
+    private const string HandMovedExpression =
+        "(function(){return document.querySelectorAll('#viewport .node[transform]').length;})()";
+
     private readonly ILogger _logger;
     private readonly Func<RelationshipDocument, CancellationToken, Task> _openInBrowser;
     private readonly Func<RelationshipDocument, CancellationToken, Task> _saveAs;
@@ -348,19 +358,6 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     }
 
     /// <summary>
-    /// Whether there is anything to arrange again: a picture with every cluster on the screen is already the
-    /// whole catalog's own arrangement, so the action would only move cards the reader never hid (D2).
-    /// </summary>
-    /// <param name="screenChips">The clusters the page states are switched off.</param>
-    /// <returns>Whether the reader has a hole to close.</returns>
-    internal static bool CanReArrange(IReadOnlySet<int> screenChips)
-    {
-        ArgumentNullException.ThrowIfNull(screenChips);
-
-        return screenChips.Count > 0;
-    }
-
-    /// <summary>
     /// Whether one of the viewer's slow actions is waiting on the sentence it armed. The line is written before
     /// the work starts and retired when its navigation lands or fails, so it is also the record that the window
     /// has an action in flight (D5).
@@ -373,11 +370,18 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     /// navigation that retires the first action's sentence and leave the reader reading a verdict about a page
     /// he never asked for (D2, D5, E9).
     /// </summary>
+    /// <remarks>
+    /// The arrangement is offered on the document alone, exactly as the re-read is: which clusters are switched
+    /// off decides what the press <em>does</em>, never whether it may be pressed. A command the reader can see
+    /// but is refused because he hid nothing is the worse rule, and the picture he carried by hand is worth
+    /// arranging again whether or not he left a hole (refactor 24, D-24-8). What the press hands to the search
+    /// is decided where the drawing is made — <c>RelationshipDocumentBuilder.HandsHisPicture</c>.
+    /// </remarks>
     private void UpdateToolbar()
     {
         var idle = !AwaitingResult;
         ReReadButton.IsEnabled = idle && _reRead is not null;
-        ReArrangeButton.IsEnabled = idle && _reshape is not null && CanReArrange(_placement.ScreenChips);
+        ReArrangeButton.IsEnabled = idle && _reshape is not null;
     }
 
     /// <summary>
@@ -385,15 +389,24 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     /// log — the phrases are the log's own, stated once for both, so the line beside the picture and the record
     /// of the run cannot drift apart, and the lead names the gesture the reader actually took (D6). Nothing to
     /// say writes nothing, so a plain re-arrangement leaves the line clear rather than filling it with a success.
+    /// A reader whose own placement won is the one exception: he is owed the reason the picture looks unchanged,
+    /// which is the seed he supplied and not the command doing nothing (refactor 24, D4).
     /// </summary>
     /// <param name="built">The document just arranged, with the search's own verdict on it.</param>
     /// <param name="lead">The action that produced the picture being described, named by its caller.</param>
     /// <returns>The sentence, or <see langword="null"/> when the arrangement has nothing to admit.</returns>
     internal static string? Verdict(RelationshipDocumentResult built, string lead)
     {
+        var kept = RelationshipArrangementWords.Kept(built.Facts);
         var sentence = RelationshipArrangementWords.Sentence(built.IsDegraded, built.IsRough);
 
-        return sentence is null ? null : $"{lead}: {sentence}";
+        return (kept, sentence) switch
+        {
+            (null, null) => null,
+            (not null, null) => $"{lead}: {kept}.",
+            (null, not null) => $"{lead}: {sentence}",
+            (not null, not null) => $"{lead}: {kept}; {sentence}",
+        };
     }
 
     /// <summary>
@@ -411,9 +424,10 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         // screen with nothing left to correct them (W5).
         _placement = _placement with { ScreenChips = offChips };
 
-        // A hole in the picture is what makes the action a thing to do, so the bar states it as soon as the
-        // screen does — including a hide the page answers on its own, with no new document at all (D2). The bar
-        // is not offered back while an action is waiting on the line, whatever the page reports (E9).
+        // The screen the window records is the screen the next drawing is made for — including a hide the page
+        // answers on its own, with no new document at all (D2). The bar is restated from that record rather than
+        // handed back by it: a chip decides what a press does, not whether the press is offered, and the bar is
+        // never offered while an action is waiting on the line, whatever the page reports (E9, D-24-8).
         UpdateToolbar();
     }
 
@@ -421,10 +435,11 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
     /// Draws the held origin again around the clusters that are off, so the cards that remain are compacted
     /// into the room the hide left and the hidden ones are emitted at the place the reader last saw. Nothing
     /// is read from the origin: it is the one the document already describes, and only the arrangement
-    /// changes. The picture on screen is read first — where it stands and where every card it holds is
-    /// painted — so the arrangement is built from what the reader is looking at rather than from what the
-    /// window remembered before his click landed. The reader asks for it with the **Re-arrange** button, and
-    /// it is the only gesture that reaches this method — a chip is answered on the page (D1, D2).
+    /// changes. The picture on screen is read first — where it stands, where every card it holds is painted
+    /// and how many of them his hand carried — so the arrangement is built from what the reader is looking
+    /// at rather than from what the window remembered before his click landed. The reader asks for it with
+    /// the **Re-arrange** button, and it is the only gesture that reaches this method — a chip is answered
+    /// on the page (D1, D2).
     /// </summary>
     private async Task ReshapeAsync()
     {
@@ -445,10 +460,13 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         {
             var camera = await ReadCameraAsync().ConfigureAwait(true);
             var stated = await ReadPlacementAsync().ConfigureAwait(true);
+            var moved = await ReadHandMovedAsync().ConfigureAwait(true);
 
             // The page's own places join the ones the window keeps, and the selection it states is the one
             // the new document is drawn for: the cards the reader cannot see keep the place he saw them at.
-            var standing = _placement.WithStated(stated ?? GraphPlacement.Empty);
+            // The count of what his hand carried travels with them, because the arrangement takes his shape
+            // as a candidate only where a hand actually carried one of these cards (refactor 24, D2).
+            var standing = _placement.WithStated(stated ?? GraphPlacement.Empty) with { Moved = moved };
             var built = await Task.Run(() => reshape(standing)).ConfigureAwait(true);
 
             // Another document took the screen while this one was being arranged: the address belongs to the
@@ -535,6 +553,28 @@ internal sealed partial class RelationshipViewWindow : FluentWindow
         {
             _logger.LogWarning(ex, "The relationship view could not read where its cards stood");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// How many cards a hand carried, as the page stands them: a generated picture was carried by nobody and
+    /// answers with nought. A count that cannot be read is nought too, which is the arm that hands the
+    /// arrangement nothing — the picture the reader never moved keeps the drafts it always ran (D2).
+    /// </summary>
+    private async Task<int> ReadHandMovedAsync()
+    {
+        if (_core is null) return 0;
+
+        try
+        {
+            var answer = await _core.ExecuteScriptAsync(HandMovedExpression).ConfigureAwait(true);
+
+            return JsonSerializer.Deserialize<int>(answer);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The relationship view could not read how many cards a hand carried");
+            return 0;
         }
     }
 

@@ -108,7 +108,7 @@ internal sealed class GraphLayoutRepair
                 // A relation that found no route around a table already holding more ends than its border can
                 // space out is short of border, not of moves: the table is given the room before any card is
                 // dragged, because no drag can make a border longer.
-                if (StarvedTable(state, current, widened) is { } starved)
+                if (StarvedTable(state, current, widened, ERouteFailureKind.NoCandidate) is { } starved)
                 {
                     Widen(state, Ends(state), starved);
                     widened.Add(starved);
@@ -125,6 +125,19 @@ internal sealed class GraphLayoutRepair
                     moves++;
                     budget.Metrics.ObserveRepairMove();
                     stuck.Clear();
+                    continue;
+                }
+
+                // Nothing the placement could travel any more: a border still short of the ports its own relations
+                // need is given the room before the whole picture is scaled, because no drag lengthens a border and
+                // a scale lengthens none either. It is asked for last so a table holding a fan of ports is not
+                // padded at the start of a run the computed travel was going to answer anyway.
+                if (StarvedTable(state, current, widened, ERouteFailureKind.PortApproachUnreachable) is { } room)
+                {
+                    Widen(state, Ends(state), room);
+                    widened.Add(room);
+                    current = Evaluate(state, draft.Name, budget, cancellation, hunt);
+                    visited.Add(state.Signature());
                     continue;
                 }
 
@@ -562,14 +575,19 @@ internal sealed class GraphLayoutRepair
     /// <param name="state">The placement being repaired.</param>
     /// <param name="current">Its evaluation.</param>
     /// <param name="widened">The tables already given room, so the guess is made once each.</param>
+    /// <param name="kind">The refusal the room is being asked for, which decides which tables may be asked.</param>
     /// <returns>The table to widen, or null when the failures are not a shortage of border.</returns>
-    private static int? StarvedTable(GraphPlacementState state, GraphRepairEvaluation current, HashSet<int> widened)
+    private static int? StarvedTable(
+        GraphPlacementState state,
+        GraphRepairEvaluation current,
+        HashSet<int> widened,
+        ERouteFailureKind kind)
     {
         var ends = Ends(state);
 
         foreach (var node in current.Routing.Failures
-            .Where(failure => failure.Kind == ERouteFailureKind.NoCandidate)
-            .SelectMany(failure => new[] { state.Profile.Edges[failure.EdgeIndex].Child, state.Profile.Edges[failure.EdgeIndex].Parent })
+            .Where(failure => failure.Kind == kind)
+            .SelectMany(failure => StarvedNodes(state, current, failure, kind))
             .Distinct()
             .Where(node => !widened.Contains(node))
             .OrderByDescending(node => ends[node])
@@ -583,6 +601,59 @@ internal sealed class GraphLayoutRepair
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The tables one refusal can blame on a shortage of border. A relation that found no candidate names both of
+    /// its tables. A relation refused at a border's angle names a table only once the computed travel has nothing
+    /// left to pay: a debt is cleared by carrying a card along the border, and that lever is already offered, so
+    /// asking for room on top of it would lengthen a border that was going to answer anyway and carry every other
+    /// spoke that shares it. Room is asked only where travel is spent — a refused end standing on a long border,
+    /// which is the one border lengthening moves its ports along toward the peer; a lateral border only moves away
+    /// from the peer when the card grows, so a debt owed at one is never paid by room.
+    /// </summary>
+    private static IEnumerable<int> StarvedNodes(
+        GraphPlacementState state,
+        GraphRepairEvaluation current,
+        RouteFailure failure,
+        ERouteFailureKind kind)
+    {
+        var (child, parent) = state.Profile.Edges[failure.EdgeIndex];
+        if (kind == ERouteFailureKind.NoCandidate)
+        {
+            yield return child;
+            yield return parent;
+            yield break;
+        }
+
+        var portEnds = current.Ports.Ends[failure.EdgeIndex];
+        if (portEnds is null || (child != parent && PaysByTravel(portEnds)))
+        {
+            yield break;
+        }
+
+        if (portEnds.Child.Side is EEdgeSide.Top or EEdgeSide.Bottom)
+        {
+            yield return child;
+        }
+
+        if (portEnds.Parent.Side is EEdgeSide.Top or EEdgeSide.Bottom)
+        {
+            yield return parent;
+        }
+    }
+
+    /// <summary>
+    /// Whether the travel computed from the contract still owes a move at either refused end — the same test
+    /// <see cref="AngleEscapes"/> makes before it emits a move, so the two levers never both fire for one debt.
+    /// </summary>
+    private static bool PaysByTravel(GraphEdgeEnds ends)
+    {
+        var child = ends.Child;
+        var parent = ends.Parent;
+
+        return AngleDebt(child.OutwardX, child.OutwardY, parent.Point.X - child.Point.X, parent.Point.Y - child.Point.Y) > 0
+            || AngleDebt(parent.OutwardX, parent.OutwardY, child.Point.X - parent.Point.X, child.Point.Y - parent.Point.Y) > 0;
     }
 
     /// <summary>The number of ends meeting each table.</summary>
@@ -633,7 +704,7 @@ internal sealed class GraphLayoutRepair
             }
 
             (GraphPlacementState State, GraphRepairEvaluation Evaluation, int Component)? chosen = null;
-            foreach (var move in Moves(state, failure))
+            foreach (var move in Moves(state, failure, current.Ports))
             {
                 var component = state.Profile.Component[move.Node];
                 if (movesUsed[component] >= GraphSearchBudget.MaximumRepairMovesPerComponent || budget.IsExhausted)
@@ -677,16 +748,25 @@ internal sealed class GraphLayoutRepair
     }
 
     /// <summary>
-    /// The deterministic trial moves of a failed relation. A card standing on the relation's straight way is
-    /// first slid square off it, to the nearer side and then the other, just far enough to clear the line —
-    /// the move a reader makes by hand. Then the endpoints are tried: away from the blocking cards, either
-    /// side of the relation, and toward the component's centre, in steps of one card plus a lane.
+    /// The deterministic trial moves of a failed relation. A relation refused at a border's angle is served first
+    /// by the one move that can clear it, computed from the contract. A card standing on the relation's straight
+    /// way is then slid square off it, to the nearer side and then the other, just far enough to clear the line —
+    /// the move a reader makes by hand. Then the endpoints are tried: away from the blocking cards, either side of
+    /// the relation, and toward the component's centre, in steps of one card plus a lane.
     /// </summary>
-    private static IEnumerable<GraphRepairMove> Moves(GraphPlacementState state, RouteFailure failure)
+    private static IEnumerable<GraphRepairMove> Moves(GraphPlacementState state, RouteFailure failure, GraphPortAssignment ports)
     {
         var (child, parent) = state.Profile.Edges[failure.EdgeIndex];
         var step = GraphCard.Height + GraphPlacementConstants.CardGap;
         var ordinal = 0;
+
+        if (failure.Kind == ERouteFailureKind.PortApproachUnreachable)
+        {
+            foreach (var escape in AngleEscapes(state, child, parent, ports.Ends[failure.EdgeIndex], step))
+            {
+                yield return escape with { Ordinal = ordinal++ };
+            }
+        }
 
         foreach (var move in BlockerSidesteps(state, failure, child, parent))
         {
@@ -722,6 +802,70 @@ internal sealed class GraphLayoutRepair
                 ordinal++;
             }
         }
+    }
+
+    /// <summary>
+    /// The moves that pay an angle debt. A refused border wants its peer standing in front of it by the contract's
+    /// sine of how far along the border that peer stands, so the travel owed is that clearance minus what the peer
+    /// already gives, rounded up to one step of room. Either card can pay it — the refused one back over its own
+    /// border, or the peer out in front of it — and the card holding fewer relation ends is asked first, so a leaf
+    /// steps out of a hub's shadow instead of the hub being dragged across the whole picture.
+    /// </summary>
+    private static IEnumerable<GraphRepairMove> AngleEscapes(
+        GraphPlacementState state,
+        int child,
+        int parent,
+        GraphEdgeEnds? ends,
+        double step)
+    {
+        if (ends is null || child == parent)
+        {
+            yield break;
+        }
+
+        var counts = Ends(state);
+        var candidates = new List<(int Node, double Dx, double Dy, int Count, double Travel)>();
+
+        foreach (var (port, other, ownNode, peerNode) in new (GraphEdgePort Port, GraphEdgePort Other, int Own, int Peer)[]
+        {
+            (ends.Child, ends.Parent, child, parent),
+            (ends.Parent, ends.Child, parent, child),
+        })
+        {
+            var (dx, dy) = (other.Point.X - port.Point.X, other.Point.Y - port.Point.Y);
+            var debt = AngleDebt(port.OutwardX, port.OutwardY, dx, dy);
+            if (debt <= 0)
+            {
+                continue;
+            }
+
+            var distance = Math.Ceiling(debt / step) * step;
+            candidates.Add((peerNode, port.OutwardX * distance, port.OutwardY * distance, counts[peerNode], debt));
+            candidates.Add((ownNode, -port.OutwardX * distance, -port.OutwardY * distance, counts[ownNode], debt));
+        }
+
+        foreach (var escape in candidates
+            .OrderBy(candidate => candidate.Count)
+            .ThenBy(candidate => candidate.Travel)
+            .ThenBy(candidate => candidate.Node)
+            .DistinctBy(candidate => (candidate.Node, candidate.Dx, candidate.Dy)))
+        {
+            yield return new GraphRepairMove(escape.Node, escape.Dx, escape.Dy, 0);
+        }
+    }
+
+    /// <summary>
+    /// How far a card has to travel along one border's normal for a peer standing at the offset (dx, dy) from the
+    /// port to leave it at the contract's angle. The border's own clearance counts against the debt, so a peer
+    /// already in front of the border owes nothing.
+    /// </summary>
+    private static double AngleDebt(double normalX, double normalY, double dx, double dy)
+    {
+        var clear = (normalX * dx) + (normalY * dy);
+        var along = Math.Max(0d, (dx * dx) + (dy * dy) - (clear * clear));
+        var sine = GraphGeometryContract.MinimumApproachSine;
+
+        return ((sine * Math.Sqrt(along)) / Math.Sqrt(1d - (sine * sine))) - clear;
     }
 
     /// <summary>

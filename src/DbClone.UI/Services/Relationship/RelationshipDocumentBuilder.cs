@@ -51,7 +51,7 @@ internal sealed class RelationshipDocumentBuilder
     /// behind the button that closes the hole a hide left (refactor 23, D1).
     /// </summary>
     /// <param name="view">The graph, read from a catalog or from a live database.</param>
-    /// <param name="standing">The places the page handed back and the selection it states.</param>
+    /// <param name="standing">The places the page handed back, how many of them a hand carried, and the selection it states.</param>
     /// <param name="holds">Which picture owns the place of a card that stands in it — see <see cref="EStandingPlaces"/>.</param>
     /// <param name="cancellation">The caller's own cancellation.</param>
     /// <param name="timeLimit">The arrangement's watchdog; see <see cref="Build(RelationshipGraphView, IReadOnlySet{int}, CancellationToken, TimeSpan?)"/>.</param>
@@ -65,7 +65,7 @@ internal sealed class RelationshipDocumentBuilder
     {
         ArgumentNullException.ThrowIfNull(standing);
 
-        return Draw(view, standing.ScreenChips, standing.Cards, holds, cancellation, timeLimit);
+        return Draw(view, standing.ScreenChips, standing.Cards, standing.Moved, holds, cancellation, timeLimit);
     }
 
     /// <summary>
@@ -94,19 +94,25 @@ internal sealed class RelationshipDocumentBuilder
         IReadOnlySet<int> offChips,
         CancellationToken cancellation,
         TimeSpan? timeLimit = null) =>
-        Draw(view, offChips, NoPlaces, EStandingPlaces.Arrangement, cancellation, timeLimit);
+        Draw(view, offChips, NoPlaces, NoMoves, EStandingPlaces.Arrangement, cancellation, timeLimit);
 
     /// <summary>No card stands anywhere yet, which is how a view starts and how a stored picture is drawn.</summary>
     private static readonly IReadOnlyDictionary<string, (double X, double Y)> NoPlaces =
         new Dictionary<string, (double X, double Y)>();
 
+    /// <summary>No card was carried by a hand, which is how a picture the reader never moved arrives.</summary>
+    private const int NoMoves = 0;
+
     /// <summary>
     /// The three stages, for one picture of a selection — and of the tables the selection hides, which the
     /// document carries anyway so a cluster the reader switches back on returns to the place he last saw.
+    /// His own picture is handed to the arrangement as a candidate only where <see cref="HandsHisPicture"/>
+    /// says the gesture asked for it (refactor 24, D2).
     /// </summary>
     /// <param name="view">The graph, read from a catalog or from a live database.</param>
     /// <param name="offChips">The chips the reader switched off, by chip index.</param>
     /// <param name="places">The painted place of every card he holds, by table reference.</param>
+    /// <param name="moved">How many of those places his own hand carried.</param>
     /// <param name="holds">Which picture owns the place of a card that already stands in it.</param>
     /// <param name="cancellation">The caller's own cancellation.</param>
     /// <param name="timeLimit">The arrangement's watchdog, <see cref="GraphSearchBudget.MaximumElapsedLayoutTime"/> when omitted.</param>
@@ -115,6 +121,7 @@ internal sealed class RelationshipDocumentBuilder
         RelationshipGraphView view,
         IReadOnlySet<int> offChips,
         IReadOnlyDictionary<string, (double X, double Y)> places,
+        int moved,
         EStandingPlaces holds,
         CancellationToken cancellation,
         TimeSpan? timeLimit)
@@ -128,11 +135,11 @@ internal sealed class RelationshipDocumentBuilder
         var whole = _analyzer.Analyze(view);
         var hidden = Hidden(whole, offChips);
         var shown = hidden.Count == 0 ? view : view.Without(hidden);
-        var arranged = hidden.Count == 0 ? whole : _analyzer.Analyze(shown);
 
-        // A picture the arrangement could not finish is reported instead of a document that would be
-        // missing relations: the caller says what happened beside the picture it could not replace.
-        var result = _layout.Compute(arranged, cancellation, timeLimit);
+        // His stated picture joins the contest only where he asked for it; everywhere else the search is
+        // the drafts it always ran, over the picture it always made (refactor 24, D2, D3).
+        var arranged = hidden.Count == 0 ? whole : _analyzer.Analyze(shown);
+        var result = Compute(arranged, places, HandsHisPicture(offChips, holds, moved), cancellation, timeLimit);
         if (result.Layout is not { } lattice)
         {
             return RelationshipDocumentResult.Failed(result.Failure!);
@@ -150,6 +157,38 @@ internal sealed class RelationshipDocumentBuilder
             result.IsRough,
             result.Facts);
     }
+
+    /// <summary>One search over one graph, with the picture his hand carried only where he asked for it.</summary>
+    /// <param name="model">The graph to arrange.</param>
+    /// <param name="places">The painted place of every card he holds, by table reference.</param>
+    /// <param name="hands">Whether his own picture is in the contest.</param>
+    /// <param name="cancellation">The caller's own cancellation.</param>
+    /// <param name="timeLimit">The arrangement's watchdog.</param>
+    /// <returns>The arrangement, or the reason there is none.</returns>
+    private GraphLayoutResult Compute(
+        CatalogGraphModel model,
+        IReadOnlyDictionary<string, (double X, double Y)> places,
+        bool hands,
+        CancellationToken cancellation,
+        TimeSpan? timeLimit) =>
+        hands
+            ? _layout.Compute(model, places, cancellation, timeLimit)
+            : _layout.Compute(model, cancellation, timeLimit);
+
+    /// <summary>
+    /// Whether this drawing is the reader's own picture being arranged again on his command: the **Re-arrange**
+    /// gesture and no other (a re-read places nothing of its own), a selection with nothing switched off (the
+    /// compacted hole is arranged over the cards his places were painted under), and at least one card his
+    /// hand carried (the page states a place for every card whether he moved it or not). Every other case
+    /// states no places at all, so an untouched picture keeps the drafts it always ran (refactor 24, D2, D3;
+    /// review E7).
+    /// </summary>
+    /// <param name="offChips">The chips the reader switched off, by chip index.</param>
+    /// <param name="holds">Which picture owns the place of a card that already stands in it.</param>
+    /// <param name="moved">How many of the stated places his own hand carried.</param>
+    /// <returns>Whether the arrangement is handed his picture as a candidate.</returns>
+    private static bool HandsHisPicture(IReadOnlySet<int> offChips, EStandingPlaces holds, int moved) =>
+        offChips.Count == 0 && holds == EStandingPlaces.Arrangement && moved > 0;
 
     /// <summary>The selection that switches nothing off, which is how every document starts.</summary>
     private static readonly HashSet<int> EmptyChips = [];

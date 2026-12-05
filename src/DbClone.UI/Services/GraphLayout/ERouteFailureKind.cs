@@ -21,6 +21,13 @@ internal enum ERouteFailureKind
     /// <summary>The route does not leave or enter its card along the border's outward normal, or does not touch its card.</summary>
     InvalidPortApproach,
 
+    /// <summary>
+    /// Every candidate for the relation was refused at one border's angle, and nothing stood on its way: the peer
+    /// card stands beside that border rather than in front of it. No route fixes this and no wider border helps —
+    /// it is the placement that owes the travel, and the travel the contract asks for is computable.
+    /// </summary>
+    PortApproachUnreachable,
+
     /// <summary>The route crosses itself: only the closed loop shape may meet its own ends.</summary>
     SelfIntersection,
 
