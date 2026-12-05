@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "surfaces": "the <svg id=\"pic\"> block and the data island of a document built with no stated places and no cluster switched off - the two clock-free surfaces of the page (refactor 24 D2); fingerprints, not markup, because the header prints a time and a page is never byte-equal to itself an hour later",
+  "measurementContract": "recorded by GraphPageBaselineTests under DBCLONE_GRAPH_PAGE_BASELINE on 2026-12-03, assembled from the run output and typed by no hand; PaintedCards and PaintedRelations are GraphRenderedDocument counts of the same page",
+  "fixtures": {
+    "unobstructed": {
+      "Fixture": "unobstructed",
+      "Picture": "92DD1D04B29A4E9092D095A44CA48F20A40200D75E94E3A6904FF24E890216BB",
+      "PictureChars": 1027,
+      "Island": "15C2ED8B1F9303B105AFB35A51892979E61856E510188082A4C304EEAB1BF337",
+      "IslandChars": 1207,
+      "PaintedCards": 2,
+      "PaintedRelations": 1
+    },
+    "lightly-obstructed": {
+      "Fixture": "lightly-obstructed",
+      "Picture": "50B03CDC2A0A5BE8594F0A30AE605066028946FD654D30DD1179F5FEE7F395EE",
+      "PictureChars": 4767,
+      "Island": "EB6F738F7EAEC6E03C2408A8185F6DD30B4656B6204E7E97951037EC832C8733",
+      "IslandChars": 4661,
+      "PaintedCards": 7,
+      "PaintedRelations": 7
+    },
+    "dense": {
+      "Fixture": "dense",
+      "Picture": "7CF647092FB4A2588FDCBCECA88B13394C31B6CCE7CFA31EB70411CF2ED40233",
+      "PictureChars": 5137,
+      "Island": "1934CD42E4A620EA797E00F0A5EFF7C11CAFEB1CE57E032560891B30FBC4E9F1",
+      "IslandChars": 5463,
+      "PaintedCards": 6,
+      "PaintedRelations": 9
+    },
+    "chain": {
+      "Fixture": "chain",
+      "Picture": "754BE20C797907BE99C75001D1C30A153653D734326BC0D3F949518F677EB39B",
+      "PictureChars": 7115,
+      "Island": "2A305C8809F0C8BD3B9E106387F4347455E640255BFDDEB5459B44363D96EA53",
+      "IslandChars": 7498,
+      "PaintedCards": 12,
+      "PaintedRelations": 11
+    },
+    "hub": {
+      "Fixture": "hub",
+      "Picture": "E47EA11FFB39D7AB5C0720CEF0FEF4C00FC1FCEBC8E7D1C52E788865C686C35D",
+      "PictureChars": 9763,
+      "Island": "214334A9BA318B4551795FDA1B3719B15CB4EB9C7D8A8821C6D4E42347A3FC57",
+      "IslandChars": 9796,
+      "PaintedCards": 15,
+      "PaintedRelations": 14
+    },
+    "components": {
+      "Fixture": "components",
+      "Picture": "645235281069874E41C815092072A3C5355123B2021F02F79DD98FA655C73ABA",
+      "PictureChars": 5015,
+      "Island": "1415C080A82AC35E89AE8AABE3C83CDCD5D25D3B0F9ADEE2B79E44C4D6E31F07",
+      "IslandChars": 5305,
+      "PaintedCards": 9,
+      "PaintedRelations": 7
+    },
+    "cycle": {
+      "Fixture": "cycle",
+      "Picture": "9B8A40EA9D44E663ED92E0408A30DB61B7BD05F1AA93057ABC5F7B36BD5AA7EA",
+      "PictureChars": 6024,
+      "Island": "856C45B3600C8626375102A5A8CDC23E0101EB47341C47448B2C17255CABB945",
+      "IslandChars": 6660,
+      "PaintedCards": 8,
+      "PaintedRelations": 10
+    },
+    "scale": {
+      "Fixture": "scale",
+      "Picture": "5630B2097B77D076C3F25EF4C12CC0CF70C00670D8172565AA05E1D536A7FFE1",
+      "PictureChars": 628509,
+      "Island": "7A48D7E0642BF64403B7D1D0CA5199649FF21ED1D8DB949DB544660B8062AC43",
+      "IslandChars": 653402,
+      "PaintedCards": 1000,
+      "PaintedRelations": 999
+    },
+    "catalog": {
+      "Fixture": "catalog",
+      "Picture": "EF9A863A27A6A1369ECFEF9A30544E2AF6D532A31675BF62C29361B0676BF617",
+      "PictureChars": 60901,
+      "Island": "616ADC72BB4DE56C44F7F5A8C1AADF2D8A115E4545957D32A33CAB92BB6A9589",
+      "IslandChars": 57561,
+      "PaintedCards": 79,
+      "PaintedRelations": 96
+    }
+  }
+}

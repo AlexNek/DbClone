@@ -28,4 +28,9 @@
     <ProjectReference Include="..\..\src\DbClone.UI\DbClone.UI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="CatalogGraph\GraphLayoutQualityBounds.json" Link="GraphLayoutQualityBounds.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="CatalogGraph\GraphPageBaseline.json" Link="GraphPageBaseline.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
