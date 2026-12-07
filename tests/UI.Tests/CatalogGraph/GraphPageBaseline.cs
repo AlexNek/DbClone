@@ -54,11 +54,14 @@ internal sealed record GraphPageBaseline(
 
     /// <summary>
     /// The same page, with the facts it was built under: a caller that judges a recorded row has to know whether
-    /// the watchdog ended the search, because a cut search draws the cheap arrangement — a page that differs from
-    /// the recorded one by how fast the machine was rather than by anything the tree changed.
+    /// a clock ended the search, because a cut search draws what the machine reached — a page that differs from
+    /// the recorded one by how fast the machine was rather than by anything the tree changed. The request's
+    /// watchdog is <see cref="RelationshipDocumentResult.IsDegraded"/> and a refinement pass that ran out of its
+    /// share of the clock is <see cref="RelationshipDocumentResult.WasTimeSliced"/>; both make the picture a
+    /// fact about the machine.
     /// </summary>
     /// <param name="view">The graph as the fixture hands it over.</param>
-    /// <returns>The build; <see cref="RelationshipDocumentResult.IsDegraded"/> states whether the clock cut it.</returns>
+    /// <returns>The build, with the flags stating whether a clock cut it.</returns>
     public static RelationshipDocumentResult PageOfWithFacts(RelationshipGraphView view) =>
         Result(view, builder => builder.Build(view));
 

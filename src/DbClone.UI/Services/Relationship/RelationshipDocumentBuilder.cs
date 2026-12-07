@@ -155,7 +155,8 @@ internal sealed class RelationshipDocumentBuilder
                 _renderer.Render(view, whole, layout, DateTimeOffset.Now, whole, offChips)),
             result.IsDegraded,
             result.IsRough,
-            result.Facts);
+            result.Facts,
+            result.WasTimeSliced);
     }
 
     /// <summary>One search over one graph, with the picture his hand carried only where he asked for it.</summary>

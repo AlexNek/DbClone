@@ -15,12 +15,18 @@ namespace DbClone.UI.Services.Relationship;
 /// was proven to clear the cards and strokes in its way.
 /// </param>
 /// <param name="Facts">What the arrangement decided, when the search measured it.</param>
+/// <param name="WasTimeSliced">
+/// Whether a refinement pass ran out of its share of the clock. The picture is then whatever this machine
+/// reached, which is a fact about the machine and not about the catalog, so a caller that holds the picture
+/// to a recorded one may not treat it as the recorded one.
+/// </param>
 internal sealed record RelationshipDocumentResult(
     RelationshipDocument? Document,
     GraphLayoutFailure? Failure,
     bool IsDegraded,
     bool IsRough = false,
-    GraphLayoutFacts? Facts = null)
+    GraphLayoutFacts? Facts = null,
+    bool WasTimeSliced = false)
 {
     /// <summary>Gets whether a document was built.</summary>
     public bool IsSuccess => Document is not null;
@@ -30,13 +36,15 @@ internal sealed record RelationshipDocumentResult(
     /// <param name="isDegraded">Whether the layout search was cut short, so the picture is the cheap one.</param>
     /// <param name="isRough">Whether the picture is the arrangement of last resort.</param>
     /// <param name="facts">What the arrangement decided, when the search measured it.</param>
+    /// <param name="wasTimeSliced">Whether a refinement pass ran out of its share of the clock.</param>
     /// <returns>The successful result.</returns>
     public static RelationshipDocumentResult Success(
         RelationshipDocument document,
         bool isDegraded = false,
         bool isRough = false,
-        GraphLayoutFacts? facts = null) =>
-        new(document, null, isDegraded, isRough, facts);
+        GraphLayoutFacts? facts = null,
+        bool wasTimeSliced = false) =>
+        new(document, null, isDegraded, isRough, facts, wasTimeSliced);
 
     /// <summary>No document, and the reason.</summary>
     /// <param name="failure">What ended the layout without a picture.</param>

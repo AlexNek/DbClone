@@ -51,7 +51,7 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
             return;
         }
 
-        AssertRecorded(measured, built.IsDegraded);
+        AssertRecorded(measured, built.IsDegraded || built.WasTimeSliced);
     }
 
     /// <summary>
@@ -84,13 +84,16 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// Judges one measured row against the committed one. A build whose search the watchdog cut drew the cheap
-    /// arrangement, so its picture block is a fact about how fast the machine was rather than about the tree;
-    /// that arm reports the cut and still holds the island and the painted counts to the recorded row. The
-    /// <c>catalog</c> row is exactly that case at HEAD, which is why its picture is not the invariant.
+    /// Judges one measured row against the committed one. A build whose search a clock cut — the watchdog that
+    /// ended the request, or a refinement pass that ran out of its share of it — drew what its machine reached,
+    /// so its picture block is a fact about how fast the machine was rather than about the tree; that arm
+    /// reports the cut and still holds the island and the painted counts to the recorded row. The engine states
+    /// both cuts — <c>IsDegraded</c> for the request's watchdog and <c>WasTimeSliced</c> for a refinement pass
+    /// that ran out of its share — and its own replay instruments refuse to compare a cut run's counts for the
+    /// same reason.
     /// </summary>
     /// <param name="measured">The row this run states.</param>
-    /// <param name="searchCut">Whether the watchdog ended the layout search that drew it.</param>
+    /// <param name="searchCut">Whether a clock ended the layout search that drew it.</param>
     private void AssertRecorded(GraphPageBaseline measured, bool searchCut = false)
     {
         var recorded = Read(measured.Fixture);
@@ -98,7 +101,7 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
         if (searchCut)
         {
             output.WriteLine(
-                $"{measured.Fixture}: the watchdog cut the search, so the picture block is the cheap arrangement "
+                $"{measured.Fixture}: a clock cut the search, so the picture block is what this machine reached "
                 + "and is not compared; the island and the painted counts still are");
         }
         else
