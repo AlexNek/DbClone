@@ -23,14 +23,36 @@ internal static class GraphDraftSeeds
         GraphEvaluationBudget? budget = null,
         Func<TimeSpan>? timeLeft = null,
         bool clustering = true,
+        GraphDraftLayout? reader = null) =>
+        [.. Each(profile, cancellation, maximum, budget, timeLeft, clustering, reader)];
+
+    /// <summary>
+    /// Generates the same shapes in the same order, one at a time: a caller that stops at the first shape it can
+    /// use pays for that shape alone instead of making four it never asks for (refactor 27, D1 | D-27-6).
+    /// </summary>
+    /// <param name="profile">The graph facts.</param>
+    /// <param name="cancellation">Checked before every maker.</param>
+    /// <param name="maximum">How many generated seeds to offer, after the reader's.</param>
+    /// <param name="budget">The shared evaluation budget passed to the clustered seed.</param>
+    /// <param name="timeLeft">Reports the time remaining for the clustered seed; null when not needed.</param>
+    /// <param name="clustering">When false, the clustered maker is not generated.</param>
+    /// <param name="reader">The picture the reader left on the page, yielded first when there is one.</param>
+    /// <returns>The reader's shape when there is one, then each generated draft that came out, in maker order.</returns>
+    public static IEnumerable<GraphDraftLayout> Each(
+        GraphLayoutProfile profile,
+        CancellationToken cancellation = default,
+        int maximum = GraphSearchBudget.MaximumDraftSeeds,
+        GraphEvaluationBudget? budget = null,
+        Func<TimeSpan>? timeLeft = null,
+        bool clustering = true,
         GraphDraftLayout? reader = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
         var makers = new List<Func<GraphDraftLayout?>>
         {
-            () => GraphRankedSeed.Place(profile),
-            () => GraphRadialSeed.Place(profile),
+            () => GraphRankedSeed.Place(profile, cancellation),
+            () => GraphRadialSeed.Place(profile, cancellation: cancellation),
             () => GraphForceSeed.Place(profile, GraphForceVariant.Standard, cancellation),
             () => GraphForceSeed.Place(profile, GraphForceVariant.Wide, cancellation),
             () => GraphForceSeed.Place(profile, GraphForceVariant.Transposed90, cancellation),
@@ -45,27 +67,23 @@ internal static class GraphDraftSeeds
                 timeLeft));
         }
 
-        var drafts = new List<GraphDraftLayout>();
-        foreach (var make in makers.Take(Math.Clamp(maximum, 1, makers.Count)))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var draft = make();
-            if (draft is not null)
-            {
-                drafts.Add(draft);
-            }
-        }
-
-        // The reader's shape enters the contest first, and ahead of the clamp above would be wrong: `maximum`
+        // The reader's shape enters the contest first, and ahead of the clamp below would be wrong: `maximum`
         // counts the six generated shapes, and the cheap path asks for `nearest + 1` of them by position
         // (review W2). Its place at the head of the list is the whole of what a person's intent buys — the
         // score's last key is the seed's ordinal, so the reader's picture is kept when nothing scores better
         // and is replaced the moment something does (plan D4).
         if (reader is not null)
         {
-            drafts.Insert(0, reader);
+            yield return reader;
         }
 
-        return drafts;
+        foreach (var make in makers.Take(Math.Clamp(maximum, 1, makers.Count)))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (make() is { } draft)
+            {
+                yield return draft;
+            }
+        }
     }
 }

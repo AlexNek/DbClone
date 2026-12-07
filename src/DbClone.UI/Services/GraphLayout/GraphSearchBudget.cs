@@ -77,11 +77,11 @@ internal static class GraphSearchBudget
     public const int MaximumCheapRepairRounds = 60;
 
     /// <summary>
-    /// How long the cheap path's repairs may run once the watchdog has fired. Their operation caps bound one
-    /// seed, not the request: a catalog where every seed has relations to clear spends all of them on every seed
-    /// in turn. Past this time the repairs stop and a component with no layout ends the request on the plain
-    /// arrangement, flagged rough. Seeding and probing are not cut: they are bounded by their own operation caps
-    /// and cost seconds, and a seed that routes first time needs no repair at all.
+    /// How long the cheap path may run once the watchdog has fired. Their operation caps bound one seed, not
+    /// the request: a catalog where every seed has relations to clear spends all of them on every seed in turn.
+    /// Past this time seeding, probing and the repairs stop together — the cheap clock is handed down as the
+    /// token there, not only as the repair's deadline (refactor 27, D1) — and a component with no layout ends the
+    /// request on the plain arrangement, flagged rough.
     /// </summary>
     public static readonly TimeSpan MaximumCheapPathTime = TimeSpan.FromSeconds(30);
 

@@ -34,10 +34,11 @@ internal static class GraphClusterStarLayout
 
     /// <summary>Fits community boxes onto a ring about the hub, with a full gap and no drawn boundaries.</summary>
     internal static IReadOnlyList<GraphPoint> Arrange(
-        GraphLayoutProfile profile, GraphClusterSet clusters, IReadOnlyList<GraphLocalLayout> locals, int hub)
+        GraphLayoutProfile profile, GraphClusterSet clusters, IReadOnlyList<GraphLocalLayout> locals, int hub,
+        CancellationToken cancellation = default)
     {
         var centre = clusters.ClusterOf[hub];
-        var order = SatelliteOrder(profile, clusters, centre);
+        var order = SatelliteOrder(profile, clusters, centre, cancellation);
         var hubAt = locals[centre].Nodes.ToList().IndexOf(hub);
         var hubLocal = new GraphPoint(locals[centre].TopLefts[hubAt].X + profile.Widths[hub] / 2,
             locals[centre].TopLefts[hubAt].Y + GraphCard.Height / 2);
@@ -47,11 +48,14 @@ internal static class GraphClusterStarLayout
         var radius = centreRadius + order.Max(group => radii[group]) + GraphPlacementConstants.ClusterGap;
         var angles = Enumerable.Range(0, order.Count).Select(at => -Math.PI / 2 + 2 * Math.PI * at / order.Count).ToArray();
         for (var first = 0; first < order.Count; first++)
+        {
+            cancellation.ThrowIfCancellationRequested();
             for (var second = first + 1; second < order.Count; second++)
             {
                 var chord = 2 * Math.Abs(Math.Sin((angles[second] - angles[first]) / 2));
                 radius = Math.Max(radius, (radii[order[first]] + radii[order[second]] + GraphPlacementConstants.ClusterGap) / chord);
             }
+        }
 
         var offsets = new GraphPoint[locals.Count];
         offsets[centre] = new GraphPoint(-hubLocal.X, -hubLocal.Y);
@@ -74,7 +78,8 @@ internal static class GraphClusterStarLayout
     }
 
     /// <summary>Keeps connected satellite communities adjacent around the ring, with stable topology-only ordering.</summary>
-    private static IReadOnlyList<int> SatelliteOrder(GraphLayoutProfile profile, GraphClusterSet clusters, int centre)
+    private static IReadOnlyList<int> SatelliteOrder(
+        GraphLayoutProfile profile, GraphClusterSet clusters, int centre, CancellationToken cancellation)
     {
         var count = clusters.Members.Count;
         var links = new int[count, count];
@@ -90,6 +95,7 @@ internal static class GraphClusterStarLayout
         var order = new List<int>();
         while (remaining.Count > 0)
         {
+            cancellation.ThrowIfCancellationRequested();
             var last = order.Count == 0 ? centre : order[^1];
             var next = remaining.OrderByDescending(group => links[last, group])
                 .ThenByDescending(group => links[centre, group]).ThenBy(group => group).First();

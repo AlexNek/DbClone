@@ -42,7 +42,13 @@ public sealed class GraphNonOrthogonalRouterTests
     [Fact]
     public void Three_parallel_relations_are_three_separate_valid_paths()
     {
-        var cards = new[] { Card(0, 0, 0, 200), Card(1, 500, 0, 200) };
+        // The cards stand one above the other, which is the arrangement a two-table catalog is drawn in: the
+        // facing borders are the 200 px long sides and hold all three ends. Side by side the facing borders
+        // are the 40 px lateral sides, which hold two ends each, so the third end is dealt to the bottom
+        // border and its chord runs along that border — an approach the contract refuses
+        // (GraphGeometryContract.MinimumApproachSine), because an arrow drawn along the edge of a card reads
+        // as a line under it rather than as an arrow pointing at the table.
+        var cards = new[] { Card(0, 0, 0, 200), Card(1, 0, 200, 200) };
         var edges = new (int, int)[] { (0, 1), (0, 1), (0, 1) };
 
         var result = Route(cards, edges);

@@ -82,11 +82,14 @@ public sealed class GraphLayoutFactsTests
     [Fact]
     public void A_clustered_picture_reports_the_components_and_clusters_it_drew()
     {
-        // The two 6-table cliques joined by one relation: the smallest graph the guards admit, split into 2.
-        var facts = new GraphLayoutEngine().Compute(ModelOfTwoCliques()).Facts!;
+        // The plaza: two five-table rings joined through two hubs, split into 2. The clustered seed is the only
+        // arrangement that completes here (measured: every other seed is refused), so it wins on completeness
+        // and the account below is the clustered picture's own.
+        var facts = new GraphLayoutEngine().Compute(GraphQualityFixtures.Model(GraphQualityFixtures.Plaza)).Facts!;
 
+        facts.Arrangement.Should().Be("clustered", "the clustered seed is the only arrangement that completes");
         facts.ClusteredComponents.Should().Be(1, "one component was drawn as clusters");
-        facts.Clusters.Should().Be(2, "the two-clique graph splits into two clusters");
+        facts.Clusters.Should().Be(2, "the plaza splits into two rings");
     }
 
     [Fact]
@@ -141,32 +144,6 @@ public sealed class GraphLayoutFactsTests
     /// <returns>The analyzed graph.</returns>
     private static CatalogGraphModel Chain() =>
         GraphAcceptanceCatalogs.Build([12, 12, 12], [(1, 0), (2, 1)]);
-
-    private static CatalogGraphModel ModelOfTwoCliques()
-    {
-        var fixture = CatalogGraphFixture.Create();
-        for (var node = 0; node < 12; node++)
-        {
-            fixture.Table("test_schema", Name(node), 0);
-        }
-
-        var relation = 0;
-        void Clique(int offset)
-        {
-            for (var a = 0; a < 6; a++)
-            {
-                for (var b = a + 1; b < 6; b++)
-                {
-                    fixture.Edge(Id(offset + a), Id(offset + b), $"fk_{relation++}", ["test_parent_id"]);
-                }
-            }
-        }
-
-        Clique(0);
-        Clique(6);
-        fixture.Edge(Id(0), Id(6), $"fk_{relation}", ["test_parent_id"]);
-        return new CatalogGraphAnalyzer().Analyze(fixture.Build());
-    }
 
     private static string Name(int node) => "test_table" + node.ToString("D4");
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "surfaces": "the <svg id=\"pic\"> block and the data island of a document built with no stated places and no cluster switched off - the two clock-free surfaces of the page (refactor 24 D2); fingerprints, not markup, because the header prints a time and a page is never byte-equal to itself an hour later",
-  "measurementContract": "recorded by GraphPageBaselineTests under DBCLONE_GRAPH_PAGE_BASELINE on 2026-12-03, assembled from the run output and typed by no hand; PaintedCards and PaintedRelations are GraphRenderedDocument counts of the same page",
+  "measurementContract": "recorded by GraphPageBaselineTests under DBCLONE_GRAPH_PAGE_BASELINE on 2026-12-03, and the dense row again on 2026-12-07 under refactor 28's signed correction (deviation D-28-4, two record runs stating the same picture), assembled from the run output and typed by no hand; PaintedCards and PaintedRelations are GraphRenderedDocument counts of the same page",
   "fixtures": {
     "unobstructed": {
       "Fixture": "unobstructed",
@@ -23,8 +23,8 @@
     },
     "dense": {
       "Fixture": "dense",
-      "Picture": "7CF647092FB4A2588FDCBCECA88B13394C31B6CCE7CFA31EB70411CF2ED40233",
-      "PictureChars": 5137,
+      "Picture": "5579C6DED6363B863BBA337F9DC0AF9EB1378EED106A1649BD608059F37E0AA5",
+      "PictureChars": 5190,
       "Island": "1934CD42E4A620EA797E00F0A5EFF7C11CAFEB1CE57E032560891B30FBC4E9F1",
       "IslandChars": 5463,
       "PaintedCards": 6,

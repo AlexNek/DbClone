@@ -36,11 +36,14 @@ internal static class GraphReaderSeed
     /// <param name="model">The analyzed catalog, which owns the table reference every place is keyed on.</param>
     /// <param name="profile">The graph facts, which own the card widths — over the same graph as <paramref name="model"/>.</param>
     /// <param name="places">Each table's top-left corner as the page states it, keyed by catalog reference.</param>
-    /// <returns>The draft, or <see langword="null"/> when the page states no picture of its own.</returns>
+    /// <param name="cancellation">The request's one clock; a cut answers with no draft instead of throwing.</param>
+    /// <returns>The draft, or <see langword="null"/> when the page states no picture of its own or the request's
+    /// deadline cut it.</returns>
     public static GraphDraftLayout? Place(
         CatalogGraphModel model,
         GraphLayoutProfile profile,
-        IReadOnlyDictionary<string, (double X, double Y)> places)
+        IReadOnlyDictionary<string, (double X, double Y)> places,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(profile);
@@ -54,7 +57,7 @@ internal static class GraphReaderSeed
             throw new ArgumentException("The places are joined through the model the profile was built from.", nameof(model));
         }
 
-        return places.Count == 0 ? null : Placed(model, profile, places);
+        return places.Count == 0 ? null : Placed(model, profile, places, cancellation);
     }
 
     /// <summary>
@@ -86,11 +89,19 @@ internal static class GraphReaderSeed
     private static GraphDraftLayout? Placed(
         CatalogGraphModel model,
         GraphLayoutProfile profile,
-        IReadOnlyDictionary<string, (double X, double Y)> places)
+        IReadOnlyDictionary<string, (double X, double Y)> places,
+        CancellationToken cancellation)
     {
         var cards = new NodePlacement[profile.NodeCount];
         for (var node = 0; node < cards.Length; node++)
         {
+            // The request's clock is read per card: a draft cut halfway is no draft at all, which is the state
+            // the engine already reports, and the searched pictures are not lost with it (refactor 27, D1).
+            if (cancellation.IsCancellationRequested)
+            {
+                return null;
+            }
+
             // The reference is the identity, exactly as Compose joins the two numberings; a card the page never
             // stated means the page does not describe this graph, and the draft is refused rather than patched.
             if (!places.TryGetValue(model.Nodes[node].Id, out var stated))

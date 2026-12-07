@@ -749,10 +749,11 @@ internal sealed class GraphLayoutRepair
 
     /// <summary>
     /// The deterministic trial moves of a failed relation. A relation refused at a border's angle is served first
-    /// by the one move that can clear it, computed from the contract. A card standing on the relation's straight
-    /// way is then slid square off it, to the nearer side and then the other, just far enough to clear the line —
-    /// the move a reader makes by hand. Then the endpoints are tried: away from the blocking cards, either side of
-    /// the relation, and toward the component's centre, in steps of one card plus a lane.
+    /// by the one move that can clear it, computed from the contract, and a child standing on the row of the table
+    /// it names is put in the band under it. A card standing on the relation's straight way is then slid square
+    /// off it, to the nearer side and then the other, just far enough to clear the line — the move a reader makes
+    /// by hand. Then the endpoints are tried: away from the blocking cards, either side of the relation, and
+    /// toward the component's centre, in steps of one card plus a lane.
     /// </summary>
     private static IEnumerable<GraphRepairMove> Moves(GraphPlacementState state, RouteFailure failure, GraphPortAssignment ports)
     {
@@ -766,6 +767,11 @@ internal sealed class GraphLayoutRepair
             {
                 yield return escape with { Ordinal = ordinal++ };
             }
+        }
+
+        foreach (var drop in BandDrops(state, failure, child, parent, step))
+        {
+            yield return drop with { Ordinal = ordinal++ };
         }
 
         foreach (var move in BlockerSidesteps(state, failure, child, parent))
@@ -802,6 +808,42 @@ internal sealed class GraphLayoutRepair
                 ordinal++;
             }
         }
+    }
+
+    /// <summary>
+    /// The move that pays a band debt. Two tables joined on one row, with a third standing between them on that
+    /// row, have no clear chord: a sideways nudge only carries the card onto the relation it was already blocking.
+    /// The child belongs in the band under the table it names, which is where a reader puts it, so it drops one
+    /// band step and the relation leaves the row.
+    /// </summary>
+    private static IEnumerable<GraphRepairMove> BandDrops(
+        GraphPlacementState state,
+        RouteFailure failure,
+        int child,
+        int parent,
+        double step)
+    {
+        // A row is a shared centre height, and a hundredth of the card's own height is well inside the noise of
+        // one.
+        const double RowTolerance = GraphCard.Height / 100;
+
+        if (failure.Kind != ERouteFailureKind.CardCollision || child == parent)
+        {
+            yield break;
+        }
+
+        if (Math.Abs(state.CentreY[child] - state.CentreY[parent]) > RowTolerance)
+        {
+            yield break;
+        }
+
+        var (near, far) = (Math.Min(state.CentreX[child], state.CentreX[parent]), Math.Max(state.CentreX[child], state.CentreX[parent]));
+        if (!failure.BlockingCards.Any(card => card != child && card != parent && state.CentreX[card] > near && state.CentreX[card] < far))
+        {
+            yield break;
+        }
+
+        yield return new GraphRepairMove(child, 0, step, 0);
     }
 
     /// <summary>

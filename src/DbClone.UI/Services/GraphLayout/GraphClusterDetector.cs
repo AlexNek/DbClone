@@ -22,8 +22,11 @@ internal static class GraphClusterDetector
     /// <param name="profile">The component's profile.</param>
     /// <param name="nodes">The nodes of the component (indexes into the global profile).</param>
     /// <param name="edges">The edge indexes inside the component.</param>
+    /// <param name="cancellation">The request's one clock, read between levels and between sweeps.</param>
     /// <returns>The clusters, or null when the guards reject the split.</returns>
-    public static GraphClusterSet? Detect(GraphLayoutProfile profile, IReadOnlyList<int> nodes, IReadOnlyList<int> edges)
+    public static GraphClusterSet? Detect(
+        GraphLayoutProfile profile, IReadOnlyList<int> nodes, IReadOnlyList<int> edges,
+        CancellationToken cancellation = default)
     {
         var count = nodes.Count;
         if (count < GraphSearchBudget.MinimumClusteredComponent)
@@ -43,7 +46,7 @@ internal static class GraphClusterDetector
             return null;
         }
 
-        var community = DetectCommunities(adjacency, totalWeight, count);
+        var community = DetectCommunities(adjacency, totalWeight, count, cancellation);
         var distinct = RelabelClusters(community, count);
 
         if (distinct <= 1)
@@ -57,7 +60,7 @@ internal static class GraphClusterDetector
             return null;
         }
 
-        MergeSmallClusters(community, adjacency, count);
+        MergeSmallClusters(community, adjacency, count, cancellation);
         distinct = RelabelClusters(community, count);
 
         if (distinct <= 1 || distinct > GraphSearchBudget.MaximumClusteredClusters)
@@ -126,7 +129,8 @@ internal static class GraphClusterDetector
     /// twice in the node's degree) and moves again. <c>membership[node]</c> composes the per-level labels
     /// back onto the original nodes, so the returned partition is over the component as it was given.
     /// </summary>
-    private static int[] DetectCommunities((int, double)[][] adjacency, double totalWeight, int count)
+    private static int[] DetectCommunities(
+        (int, double)[][] adjacency, double totalWeight, int count, CancellationToken cancellation)
     {
         var membership = Enumerable.Range(0, count).ToArray();
         var current = adjacency;
@@ -134,7 +138,8 @@ internal static class GraphClusterDetector
 
         while (true)
         {
-            var community = FastLocalMoves(current, totalWeight, currentCount);
+            cancellation.ThrowIfCancellationRequested();
+            var community = FastLocalMoves(current, totalWeight, currentCount, cancellation);
             var distinct = RelabelClusters(community, currentCount);
 
             // A level that leaves every node in its own singleton merges nothing and cannot be aggregated
@@ -194,7 +199,8 @@ internal static class GraphClusterDetector
     /// sees as its sub-groups, and forcing a large one apart trades a wide box for a crowd of long relations
     /// running between the boxes, which draws more crossings, not fewer.
     /// </summary>
-    private static int[] FastLocalMoves((int, double)[][] adjacency, double totalWeight, int count)
+    private static int[] FastLocalMoves(
+        (int, double)[][] adjacency, double totalWeight, int count, CancellationToken cancellation)
     {
         var community = Enumerable.Range(0, count).ToArray();
         var degrees = new double[count];
@@ -207,9 +213,11 @@ internal static class GraphClusterDetector
         var changed = true;
 
         // Every move strictly raises modularity, a partition is finite, and each sweep only moves a node when
-        // its gain clears the threshold, so sweeps end by convergence — never by a cut-off.
+        // its gain clears the threshold, so sweeps end by convergence — or, when the request is out of time,
+        // by its deadline. Never by a cut-off of the method's own.
         while (changed)
         {
+            cancellation.ThrowIfCancellationRequested();
             changed = false;
 
             for (var node = 0; node < count; node++)
@@ -303,10 +311,12 @@ internal static class GraphClusterDetector
     /// Merges any cluster smaller than MinimumClusterSize into the strongest neighbouring cluster: the
     /// neighbour it shares the most relation weight with, ties going to the lowest cluster number.
     /// </summary>
-    private static void MergeSmallClusters(int[] community, (int, double)[][] adjacency, int count)
+    private static void MergeSmallClusters(
+        int[] community, (int, double)[][] adjacency, int count, CancellationToken cancellation)
     {
         for (var pass = 0; pass < 3; pass++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var sizes = new Dictionary<int, int>();
             for (var node = 0; node < count; node++)
             {

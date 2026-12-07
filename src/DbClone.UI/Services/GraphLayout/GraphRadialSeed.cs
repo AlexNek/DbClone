@@ -9,15 +9,22 @@ internal static class GraphRadialSeed
     /// <summary>Places every component.</summary>
     /// <param name="profile">The graph facts.</param>
     /// <param name="hub">An explicit topology-selected hub; other components retain their usual core.</param>
+    /// <param name="cancellation">The request's one clock, read between components, rings and settlement rounds.</param>
     /// <returns>The draft.</returns>
-    public static GraphDraftLayout Place(GraphLayoutProfile profile, int? hub = null)
+    public static GraphDraftLayout Place(
+        GraphLayoutProfile profile, int? hub = null, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        return GraphComponentPacker.Pack("radial", profile, profile.ComponentNodes.Select(nodes => Component(profile, nodes, hub)).ToArray());
+        return GraphComponentPacker.Pack(
+            "radial",
+            profile,
+            profile.ComponentNodes.Select(nodes => Component(profile, nodes, hub, cancellation)).ToArray(),
+            cancellation);
     }
 
-    private static GraphLocalLayout Component(GraphLayoutProfile profile, IReadOnlyList<int> nodes, int? hub)
+    private static GraphLocalLayout Component(
+        GraphLayoutProfile profile, IReadOnlyList<int> nodes, int? hub, CancellationToken cancellation)
     {
         var core = hub is { } root && nodes.Contains(root) ? new List<int> { root } : Core(profile, nodes);
         var distance = Distances(profile, core);
@@ -31,6 +38,7 @@ internal static class GraphRadialSeed
 
         for (var ring = 0; ring <= distance.Values.Max(); ring++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var facing = Facing(profile, nodes, distance, ring, angleOf);
             // A central point has no direction to face. Its first ring uses the whole circle, not one semicircle.
             if (hub is { } pinned && core.Count == 1 && core[0] == pinned && ring == 1)
@@ -58,7 +66,7 @@ internal static class GraphRadialSeed
             previousWidest = widest;
         }
 
-        GraphCardSeparator.Settle(nodes, x, y, profile.Widths);
+        GraphCardSeparator.Settle(nodes, x, y, profile.Widths, cancellation);
 
         GraphLaneReservation.Reserve(
             nodes,
@@ -70,7 +78,8 @@ internal static class GraphRadialSeed
             profile.Edges
                 .Where(edge => edge.Child != edge.Parent && indexOf.ContainsKey(edge.Child) && indexOf.ContainsKey(edge.Parent))
                 .Select(edge => (indexOf[edge.Child], indexOf[edge.Parent]))
-                .ToArray());
+                .ToArray(),
+            cancellation);
 
         return GraphLocalLayout.FromCentres(nodes, x, y, profile.Widths);
     }

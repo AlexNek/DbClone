@@ -37,10 +37,10 @@ internal static class GraphClusteredSeed
             var subgraph = profile.Subgraph(component);
             var localIndexes = Enumerable.Range(0, nodes.Count).ToArray();
             var localEdges = Enumerable.Range(0, subgraph.Edges.Count).ToArray();
-            var clustering = GraphClusterDetector.Detect(subgraph.Profile, localIndexes, localEdges);
+            var clustering = GraphClusterDetector.Detect(subgraph.Profile, localIndexes, localEdges, cancellation);
             if (clustering is null)
             {
-                locals.Add(RankedLocal(profile, component));
+                locals.Add(RankedLocal(profile, component, cancellation));
                 continue;
             }
 
@@ -52,7 +52,7 @@ internal static class GraphClusteredSeed
                 continue;
             }
 
-            locals.Add(RankedLocal(profile, component));
+            locals.Add(RankedLocal(profile, component, cancellation));
         }
 
         if (!any)
@@ -60,14 +60,18 @@ internal static class GraphClusteredSeed
             return null;
         }
 
-        return GraphComponentPacker.Pack("clustered", profile, locals);
+        return GraphComponentPacker.Pack("clustered", profile, locals, cancellation);
     }
 
     /// <summary>Produces the ranked placement for one component as a local layout.</summary>
-    internal static GraphLocalLayout RankedLocal(GraphLayoutProfile profile, int component)
+    /// <param name="profile">The graph facts.</param>
+    /// <param name="component">The component's place in <see cref="GraphLayoutProfile.ComponentNodes"/>.</param>
+    /// <param name="cancellation">The request's one clock, handed to the ranked seed.</param>
+    internal static GraphLocalLayout RankedLocal(
+        GraphLayoutProfile profile, int component, CancellationToken cancellation = default)
     {
         var subgraph = profile.Subgraph(component);
-        var draft = GraphRankedSeed.Place(subgraph.Profile);
+        var draft = GraphRankedSeed.Place(subgraph.Profile, cancellation);
         var nodes = profile.ComponentNodes[component];
 
         var minX = draft.Nodes.Min(p => p.TopLeft.X);
@@ -96,6 +100,7 @@ internal static class GraphClusteredSeed
 
         for (var cluster = 0; cluster < clusterCount; cluster++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var members = clustering.Members[cluster];
             var remap = members.Select((node, at) => (node, at)).ToDictionary(pair => pair.node, pair => pair.at);
             var clusterProfile = GraphLayoutProfile.Create(
@@ -106,8 +111,8 @@ internal static class GraphClusteredSeed
                 .OrderByDescending(node => subgraph.Profile.Neighbours[node].Count(peer => !remap.ContainsKey(peer)))
                 .ThenByDescending(node => subgraph.Profile.Neighbours[node].Count).ThenBy(node => node).First();
             var draft = hub is not null
-                ? GraphRadialSeed.Place(clusterProfile, remap[anchor])
-                : GraphRankedSeed.Place(clusterProfile);
+                ? GraphRadialSeed.Place(clusterProfile, remap[anchor], cancellation)
+                : GraphRankedSeed.Place(clusterProfile, cancellation);
             var lx = draft.Nodes.Min(p => p.TopLeft.X);
             var ly = draft.Nodes.Min(p => p.TopLeft.Y);
             var positions = draft.Nodes.Select(p => new GraphPoint(p.TopLeft.X - lx, p.TopLeft.Y - ly)).ToArray();
@@ -119,12 +124,12 @@ internal static class GraphClusteredSeed
 
         if (hub is { } centre)
         {
-            var star = GraphClusterStarLayout.Arrange(subgraph.Profile, clustering, clusterLocals, centre);
+            var star = GraphClusterStarLayout.Arrange(subgraph.Profile, clustering, clusterLocals, centre, cancellation);
             var eased = GraphClusterPlacementOptimizer.Improve(subgraph.Profile, clustering, star, cancellation, timeLeft, centre);
             return Normalize(subgraph, eased);
         }
 
-        var (offsets, flips, _, _) = GraphClusterArranger.Arrange(clustering, clusterLocals, subgraph.Profile);
+        var (offsets, flips, _, _) = GraphClusterArranger.Arrange(clustering, clusterLocals, subgraph.Profile, cancellation);
 
         var totalNodes = subgraph.Nodes.Count;
         var finalPositions = new GraphPoint[totalNodes];

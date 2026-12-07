@@ -964,11 +964,11 @@ public sealed class WideFanClusterProbeTests(ITestOutputHelper output)
             return (nodes, count, count, 0d, 0d, totalWeight);
         }
 
-        var community = Invoke<int[]>("DetectCommunities", [adjacency, totalWeight, count]);
+        var community = Invoke<int[]>("DetectCommunities", [adjacency, totalWeight, count, default(CancellationToken)]);
         var distinct = Invoke<int>("RelabelClusters", [community, count]);
         var modularity = Invoke<double>("ComputeModularity", [community, adjacency, totalWeight]);
 
-        Invoke("MergeSmallClusters", [community, adjacency, count]);
+        Invoke("MergeSmallClusters", [community, adjacency, count, default(CancellationToken)]);
         var merged = Invoke<int>("RelabelClusters", [community, count]);
         var final = Invoke<double>("ComputeModularity", [community, adjacency, totalWeight]);
 

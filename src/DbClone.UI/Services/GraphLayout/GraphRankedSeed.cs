@@ -21,8 +21,9 @@ internal static class GraphRankedSeed
 
     /// <summary>Places every component.</summary>
     /// <param name="profile">The graph facts.</param>
+    /// <param name="cancellation">The request's one clock, read between components and between sweeps.</param>
     /// <returns>The draft.</returns>
-    public static GraphDraftLayout Place(GraphLayoutProfile profile)
+    public static GraphDraftLayout Place(GraphLayoutProfile profile, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -31,7 +32,8 @@ internal static class GraphRankedSeed
 
         foreach (var nodes in profile.ComponentNodes)
         {
-            var (local, widened) = Component(profile, nodes);
+            cancellation.ThrowIfCancellationRequested();
+            var (local, widened) = Component(profile, nodes, cancellation);
             foreach (var node in nodes)
             {
                 widths[node] = widened[node];
@@ -40,15 +42,16 @@ internal static class GraphRankedSeed
             locals.Add(local);
         }
 
-        return GraphComponentPacker.Pack("ranked", widths, locals);
+        return GraphComponentPacker.Pack("ranked", widths, locals, cancellation);
     }
 
-    private static (GraphLocalLayout Local, double[] Widths) Component(GraphLayoutProfile profile, IReadOnlyList<int> nodes)
+    private static (GraphLocalLayout Local, double[] Widths) Component(
+        GraphLayoutProfile profile, IReadOnlyList<int> nodes, CancellationToken cancellation)
     {
         var rows = nodes.GroupBy(node => profile.Rank[node]).OrderBy(group => group.Key)
             .Select(group => group.OrderBy(node => node).ToList()).ToList();
 
-        Sweep(profile, rows);
+        Sweep(profile, rows, cancellation);
 
         // A card draws at its own text, or wider when its fan needs the border; nothing is stretched across
         // its children, so a band folded on these widths stays the page it was folded to.
@@ -62,7 +65,7 @@ internal static class GraphRankedSeed
         // wider than the page is folded, so a catalog that always fitted is arranged exactly as it was.
         if (bands.Count == rows.Count)
         {
-            Refine(profile, rows, x, widths);
+            Refine(profile, rows, x, widths, cancellation);
 
             var line = new List<int>(nodes.Count);
             var at = new List<double>(nodes.Count);
@@ -328,10 +331,14 @@ internal static class GraphRankedSeed
     /// <param name="rows">The component's nodes by rank, in the settled order.</param>
     /// <param name="x">Each table's centre x, by node index; refined in place.</param>
     /// <param name="widths">The width every card draws at, by node index.</param>
-    private static void Refine(GraphLayoutProfile profile, List<List<int>> rows, Dictionary<int, double> x, IReadOnlyList<double> widths)
+    /// <param name="cancellation">The request's one clock, read between passes.</param>
+    private static void Refine(
+        GraphLayoutProfile profile, List<List<int>> rows, Dictionary<int, double> x, IReadOnlyList<double> widths,
+        CancellationToken cancellation)
     {
         for (var pass = 0; pass < RefinePasses; pass++)
         {
+            cancellation.ThrowIfCancellationRequested();
             foreach (var row in rows)
             {
                 var desired = row.Select(node =>
@@ -364,10 +371,11 @@ internal static class GraphRankedSeed
     }
 
     /// <summary>Orders each row by the mean position of its neighbours in the row above, then below.</summary>
-    private static void Sweep(GraphLayoutProfile profile, List<List<int>> rows)
+    private static void Sweep(GraphLayoutProfile profile, List<List<int>> rows, CancellationToken cancellation)
     {
         for (var pass = 0; pass < Sweeps; pass++)
         {
+            cancellation.ThrowIfCancellationRequested();
             for (var row = 1; row < rows.Count; row++)
             {
                 Order(profile, rows[row], rows[row - 1]);

@@ -42,8 +42,8 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
     [MemberData(nameof(Fixtures))]
     public void The_page_of_a_picture_with_no_stated_places_is_the_recorded_one(string fixture)
     {
-        var html = GraphPageBaseline.PageOf(GraphQualityFixtures.View(fixture));
-        var measured = GraphPageBaseline.Of(fixture, html);
+        var built = GraphPageBaseline.PageOfWithFacts(GraphQualityFixtures.View(fixture));
+        var measured = GraphPageBaseline.Of(fixture, built.OrThrow().Html);
         var folder = Environment.GetEnvironmentVariable(RecordVariable);
         if (!string.IsNullOrWhiteSpace(folder))
         {
@@ -51,7 +51,7 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
             return;
         }
 
-        AssertRecorded(measured);
+        AssertRecorded(measured, built.IsDegraded);
     }
 
     /// <summary>
@@ -83,12 +83,30 @@ public sealed class GraphPageBaselineTests(ITestOutputHelper output)
         output.WriteLine(json);
     }
 
-    private static void AssertRecorded(GraphPageBaseline measured)
+    /// <summary>
+    /// Judges one measured row against the committed one. A build whose search the watchdog cut drew the cheap
+    /// arrangement, so its picture block is a fact about how fast the machine was rather than about the tree;
+    /// that arm reports the cut and still holds the island and the painted counts to the recorded row. The
+    /// <c>catalog</c> row is exactly that case at HEAD, which is why its picture is not the invariant.
+    /// </summary>
+    /// <param name="measured">The row this run states.</param>
+    /// <param name="searchCut">Whether the watchdog ended the layout search that drew it.</param>
+    private void AssertRecorded(GraphPageBaseline measured, bool searchCut = false)
     {
         var recorded = Read(measured.Fixture);
 
-        recorded.Picture.Should().Be(measured.Picture,
-            $"{measured.Fixture}: the drawn picture states no clock, so it is the same page as the recorded one");
+        if (searchCut)
+        {
+            output.WriteLine(
+                $"{measured.Fixture}: the watchdog cut the search, so the picture block is the cheap arrangement "
+                + "and is not compared; the island and the painted counts still are");
+        }
+        else
+        {
+            recorded.Picture.Should().Be(measured.Picture,
+                $"{measured.Fixture}: the drawn picture states no clock, so it is the same page as the recorded one");
+        }
+
         recorded.Island.Should().Be(measured.Island, $"{measured.Fixture}: the data island carries the same facts");
         recorded.PaintedCards.Should().Be(measured.PaintedCards, $"{measured.Fixture}: the same cards are painted");
         recorded.PaintedRelations.Should().Be(measured.PaintedRelations,

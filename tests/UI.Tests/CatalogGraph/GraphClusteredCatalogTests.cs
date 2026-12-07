@@ -47,17 +47,23 @@ public sealed class GraphClusteredCatalogTests(ITestOutputHelper output)
         // Item 5: crossings below the agreed ceiling (§6 sets 60; the clustered picture measured well under it).
         document.Crossings.Should().BeLessThanOrEqualTo(60, "clusters keep the relations short and local");
 
-        // Item 6: measured inside the engine — no cluster box lost its cards to repair (rendered page holds no cluster data).
+        // Item 6: measured inside the engine — no card came to stand in another cluster's territory (rendered page
+        // holds no cluster data).
         var moved = RepairMovedOutOfCluster(profile);
-        output.WriteLine($"item6: large-component cards moved out of their cluster box = {moved}");
+        output.WriteLine($"item6: large-component cards standing in another cluster's box = {moved}");
         moved.Should().BeLessThanOrEqualTo(10, "the winning clustered layout keeps its cards inside their clusters");
     }
 
+    /// <summary>
+    /// Counts the large component's cards that repair left standing inside another cluster's box. The boxes are
+    /// read from the picture the selector produced, not from the draft it started from: a refinement that rescaled
+    /// the whole component moves every box with its cards, so the draft-anchored reading counted a uniform rescale
+    /// as moved cards and could not tell it from a grouping break (review of refactor 28, E15). What the reader
+    /// sees break — and what this counts — is a card that came to stand in a cluster it does not belong to.
+    /// </summary>
     private static int RepairMovedOutOfCluster(GraphLayoutProfile profile)
     {
         var component = LargestComponent(profile);
-        var nodes = profile.ComponentNodes[component];
-        var half = GraphPlacementConstants.ClusterGap / 2;
 
         var draft = GraphClusteredSeed.Place(profile, default, new GraphEvaluationBudget(GraphSearchBudget.MaximumGeometryEvaluations), null);
         draft.Should().NotBeNull("the catalog's large component is clustered");
@@ -68,40 +74,40 @@ public sealed class GraphClusteredCatalogTests(ITestOutputHelper output)
         var clustered = GraphClusterDetector.Detect(sub.Profile, localNodes, localEdges)!;
         var subNodeArray = sub.Nodes.ToArray();
 
+        var final = new GraphLayoutSelector().Select(profile, timeLimit: TimeSpan.FromMinutes(2)).Best!;
+
         var boxes = new (double Left, double Top, double Right, double Bottom)[clustered.Members.Count];
         for (var cluster = 0; cluster < clustered.Members.Count; cluster++)
         {
             var global = clustered.Members[cluster].Select(local => sub.Nodes[local]).ToArray();
             boxes[cluster] = (
-                global.Min(node => draft!.Nodes[node].TopLeft.X) - half,
-                global.Min(node => draft!.Nodes[node].TopLeft.Y) - half,
-                global.Max(node => draft!.Nodes[node].Right) + half,
-                global.Max(node => draft!.Nodes[node].Bottom) + half);
+                global.Min(node => final.Layout.Nodes[node].TopLeft.X),
+                global.Min(node => final.Layout.Nodes[node].TopLeft.Y),
+                global.Max(node => final.Layout.Nodes[node].Right),
+                global.Max(node => final.Layout.Nodes[node].Bottom));
         }
-
-        var final = new GraphLayoutSelector().Select(profile, timeLimit: TimeSpan.FromMinutes(2)).Best!;
-
-        // Align both frames on the component's bounding-box origin: this removes only the packing offset the §6
-        // item-6 method allows; a refinement that rescaled the component would show up here as moved cards.
-        double OriginX(IReadOnlyList<NodePlacement> cards) => nodes.Min(node => cards[node].TopLeft.X);
-        double OriginY(IReadOnlyList<NodePlacement> cards) => nodes.Min(node => cards[node].TopLeft.Y);
-        var draftX = OriginX(draft.Nodes);
-        var draftY = OriginY(draft.Nodes);
-        var finalX = OriginX(final.Layout.Nodes);
-        var finalY = OriginY(final.Layout.Nodes);
 
         var moved = 0;
         for (var cluster = 0; cluster < clustered.Members.Count; cluster++)
         {
-            var box = (Left: boxes[cluster].Left - draftX, Top: boxes[cluster].Top - draftY, Right: boxes[cluster].Right - draftX, Bottom: boxes[cluster].Bottom - draftY);
             foreach (var local in clustered.Members[cluster])
             {
-                var node = subNodeArray[local];
-                var centreX = final.Layout.Nodes[node].Centre.X - finalX;
-                var centreY = final.Layout.Nodes[node].Centre.Y - finalY;
-                if (centreX < box.Left || centreX > box.Right || centreY < box.Top || centreY > box.Bottom)
+                var centre = final.Layout.Nodes[subNodeArray[local]].Centre;
+                for (var other = 0; other < boxes.Length; other++)
                 {
+                    if (other == cluster)
+                    {
+                        continue;
+                    }
+
+                    var box = boxes[other];
+                    if (centre.X < box.Left || centre.X > box.Right || centre.Y < box.Top || centre.Y > box.Bottom)
+                    {
+                        continue;
+                    }
+
                     moved++;
+                    break;
                 }
             }
         }

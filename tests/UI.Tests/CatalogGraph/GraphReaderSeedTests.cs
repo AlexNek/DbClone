@@ -35,6 +35,17 @@ public sealed class GraphReaderSeedTests
     }
 
     [Fact]
+    public void A_cut_while_the_places_are_read_answers_with_no_draft()
+    {
+        var (model, profile) = Shape();
+
+        // A page half read is a page with no places, so the run draws from its own starting points instead of
+        // waiting for the reader to finish (refactor 27, D1).
+        GraphReaderSeed.Place(model, profile, Placed(model), new CancellationToken(canceled: true))
+            .Should().BeNull();
+    }
+
+    [Fact]
     public void The_picture_is_brought_inside_the_page_and_keeps_the_gaps_the_hand_left()
     {
         var (model, profile) = Shape();

@@ -221,9 +221,12 @@ public sealed class GraphLayoutRepairTests
     [Fact]
     public void A_complete_improvement_is_reported_before_cancellation_interrupts_the_next_trial()
     {
-        // Arrange: the wide force arrangement of a hub crosses several of its spokes, and the beauty pass is
-        // known to uncross some of them, so its first validated improvement is a complete layout.
-        var profile = GraphQualityFixtures.Profile("hub");
+        // Arrange: the cycle catalog, whose wide force arrangement keeps crossings to work on, is measured to
+        // report its first validated improvement (10 -> 8 crossings) and then have further trials for the
+        // cancellation to interrupt. The hub arrangement held this role until the angle contract arrived:
+        // measured now, the pass leaves the hub at 7 crossings before and after (dense 3 -> 3, chain 29 -> 29),
+        // so it reports nothing there and no trial follows to cancel.
+        var profile = GraphQualityFixtures.Profile("cycle");
         var wide = GraphDraftSeeds.Generate(profile, default, 5, clustering: false).Single(seed => seed.Name == "force-wide");
         var repaired = new GraphLayoutRepair().Repair(wide, profile, new GraphEvaluationBudget(20_000), hunt: false);
         repaired.IsSuccess.Should().BeTrue();

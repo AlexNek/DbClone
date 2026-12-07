@@ -109,6 +109,12 @@ internal sealed class GraphLayoutSelector
     /// ahead of the generated shapes (refactor 24, D1). Null when the page states no places, and the run is
     /// exactly the one this method made before.
     /// </param>
+    /// <param name="deadline">
+    /// The one clock the whole request counts from, when the caller keeps one (refactor 27, D1). It is used as
+    /// the watchdog's token exactly as it stands, so the reader's draft and the label placement, bound by the
+    /// same clock outside this method, are cut together with the search. Left default, the watchdog is this
+    /// method's own and the run is the one it always made.
+    /// </param>
     /// <returns>The chosen layout and one report per seed of every component.</returns>
     public GraphSelectionOutcome Select(
         GraphLayoutProfile profile,
@@ -116,7 +122,8 @@ internal sealed class GraphLayoutSelector
         CancellationToken cancellation = default,
         TimeSpan? timeLimit = null,
         bool clustering = true,
-        GraphDraftLayout? reader = null)
+        GraphDraftLayout? reader = null,
+        CancellationToken deadline = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -139,9 +146,14 @@ internal sealed class GraphLayoutSelector
 
         // The watchdog rides the caller's token, so every phase boundary and every inner search that already
         // honours cancellation honours the time limit as well. Once it fires the caller's token alone is
-        // handed down: the remaining work is the cheap path, not a cancellation.
-        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        watchdog.CancelAfter(limit);
+        // handed down: the remaining work is the cheap path, not a cancellation. When the request already
+        // holds its one clock, that clock is the watchdog, so the stages outside this method are cut by the
+        // same deadline the contest is (refactor 27, D1).
+        using var watchdog = deadline.CanBeCanceled
+            ? null
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        watchdog?.CancelAfter(limit);
+        var limitToken = watchdog?.Token ?? deadline;
 
         // The cheap path's own deadline starts the moment the watchdog's work ends and ends the cheap path's
         // repairs. Their operation caps bound one seed, not the request, so without a clock of their own a
@@ -156,7 +168,7 @@ internal sealed class GraphLayoutSelector
             for (var component = 0; component < profile.ComponentNodes.Count; component++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (watch.Elapsed >= limit)
+                if (watch.Elapsed >= limit || limitToken.IsCancellationRequested)
                 {
                     degraded = true;
                 }
@@ -173,7 +185,7 @@ internal sealed class GraphLayoutSelector
                     try
                     {
                         best = SolveComponent(
-                            sub, component, budget, reports, progress, watchdog.Token,
+                            sub, component, budget, reports, progress, limitToken,
                             true, Left(watch, limit), clustering, reader);
                     }
                     catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
@@ -231,7 +243,7 @@ internal sealed class GraphLayoutSelector
             // component holds its own re-based copy of it, the two orders are no longer the same order.
             // The clustered draft cannot be reconstructed cheaply, so the rough fallback uses
             // the plain graph-wide placement when it is nearest; otherwise the seed shape is rebuilt without clustering.
-            var plain = NearestShape(profile, nearest, nearestName, reader) is { } shape
+            var plain = NearestShape(profile, nearest, nearestName, reader, limitToken) is { } shape
                 ? GraphRoughLayout.Of(profile, shape)
                 : GraphRoughLayout.Of(profile);
 
@@ -250,7 +262,9 @@ internal sealed class GraphLayoutSelector
         return new GraphSelectionOutcome(assembled, reports, budget.Used, false, degraded, WasTimeSliced: sliced);
 
         // The cheap path under its own deadline. The caller's cancellation still ends the request; the deadline
-        // only ends the cheap repairs, and the component keeps the complete layout it already had, if any.
+        // only ends the cheap repairs, and the component keeps the complete layout it already had, if any. The
+        // cheap clock is handed down as the token itself, not only as the repair's deadline, so seeding and
+        // probing answer to it as well (refactor 27, D1).
         GraphLayoutCandidate? SolveCheaply(GraphSubgraph sub, int component, GraphComponentProgress progress)
         {
             if (!cheapStarted)
@@ -259,9 +273,11 @@ internal sealed class GraphLayoutSelector
                 cheapDeadline.CancelAfter(GraphSearchBudget.MaximumCheapPathTime);
             }
 
+            using var cheap = CancellationTokenSource.CreateLinkedTokenSource(cancellation, cheapDeadline.Token);
+
             try
             {
-                return SolveComponent(sub, component, budget, reports, progress, cancellation, refine: false, TimeSpan.Zero, clustering, reader, cheapDeadline.Token);
+                return SolveComponent(sub, component, budget, reports, progress, cheap.Token, refine: false, TimeSpan.Zero, clustering, reader, cheap.Token);
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
@@ -278,12 +294,14 @@ internal sealed class GraphLayoutSelector
     /// <param name="nearestOrdinal">Where the nearest seed stood in its own component's list.</param>
     /// <param name="nearestName">What that seed was named, the only thing the two lists agree on.</param>
     /// <param name="reader">The whole-graph reader draft <see cref="Select"/> was handed.</param>
+    /// <param name="deadline">The request's one clock; once it has fired the plain placement stands instead.</param>
     /// <returns>The shape to draw the rough picture in.</returns>
     private static GraphDraftLayout? NearestShape(
         GraphLayoutProfile profile,
         int nearestOrdinal,
         string? nearestName,
-        GraphDraftLayout? reader)
+        GraphDraftLayout? reader,
+        CancellationToken deadline)
     {
         // No seed came nearer than nothing, and the clustered draft is the one shape the cheap path cannot
         // rebuild — its placement cost is what fired the watchdog — so both answer with the plain placement.
@@ -304,7 +322,17 @@ internal sealed class GraphLayoutSelector
         // a reader-named ordinal never reaches here, so the shifted position is never negative.
         var ordinal = reader is null ? nearestOrdinal : nearestOrdinal - 1;
 
-        return GraphDraftSeeds.Generate(profile, default, ordinal + 1, clustering: false)[ordinal];
+        // The rebuild costs what the seeds cost, and it runs after the request has already spent its clock, so
+        // it answers to the same deadline: a cut leaves the plain placement, which is still a whole picture
+        // (refactor 27, D1).
+        try
+        {
+            return GraphDraftSeeds.Generate(profile, deadline, ordinal + 1, clustering: false)[ordinal];
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private GraphLayoutCandidate? SolveComponent(
@@ -323,13 +351,38 @@ internal sealed class GraphLayoutSelector
         var profile = sub.Profile;
         var clock = Stopwatch.StartNew();
 
-        if (progress.Seeds.Count == 0)
+        if (progress.Seeds.Count == 0 && !refine)
         {
-            // The refining search compares the whole seed set including the clustered draft; the cheap path
-            // generates the base seeds without clustering so a component that ranked alone cannot route still
-            // has radial and the force variants available for the cheap probe and repair. The clustered seed
-            // is excluded on the degraded path because its placement cost triggered the watchdog in the first
-            // place; including it again would repeat the timeout without adding a viable fallback.
+            // The cheap path pays for one shape at a time: it probes each as it is made and stops at the first
+            // that routes, so a catalog of a thousand tables spends its thirty seconds on the picture it uses
+            // instead of on four shapes it would never probe (refactor 27, D1 | D-27-6). The shapes, their order
+            // and the one that wins are the eager list's, shape for shape; only the work before the answer is
+            // smaller.
+            foreach (var shape in GraphDraftSeeds.Each(
+                profile, cancellation, GraphSearchBudget.MaximumDraftSeeds,
+                budget, () => left, clustering: false, GraphReaderSeed.Rebase(reader, sub)))
+            {
+                progress.Seeds.Add(shape);
+                var probeBudget = Child(budget, ProbeBaseBudget + (ProbeBudgetPerEdge * profile.Edges.Count));
+                var probeResult = _probe.Repair(shape, profile, probeBudget, cancellation, hunt: false);
+                budget.Add(probeBudget.Used);
+                if (probeResult.WasCancelled)
+                {
+                    throw new OperationCanceledException(cancellation);
+                }
+
+                progress.Probes.Add((progress.Seeds.Count - 1, probeResult, probeBudget.Used));
+                if (probeResult.IsSuccess || profile.NodeCount == 1)
+                {
+                    break;
+                }
+            }
+        }
+        else if (progress.Seeds.Count == 0)
+        {
+            // The refining search compares the whole seed set including the clustered draft. The clustered seed
+            // is excluded from the cheap path above because its placement cost triggered the watchdog in the
+            // first place; including it again would repeat the timeout without adding a viable fallback.
             // The reader's draft is carried down from the whole graph and re-based here, because the repair
             // reads a draft positionally against this component's own numbering (plan D1, review E3).
             var generated = GraphDraftSeeds.Generate(
@@ -377,14 +430,16 @@ internal sealed class GraphLayoutSelector
 
         // Phase two repairs the seeds that came nearest first: the probes are the order, because the shape that
         // kept most of its relations is the one worth the repair. The refining search spends the full repair, and
-        // only on the two nearest, and nothing at all when a seed is complete already. The cheap path has only its
-        // own short deadline (GraphSearchBudget.MaximumCheapPathTime) and a short repair, but it asks the same question in the same order and answers as soon as one seed
-        // yields a picture: a pass that gave up on the first seed in draft order lost the picture that the seed
-        // beside it could have drawn. Both stop at the first seed they complete — the reader gets one arrangement,
-        // and the clock it takes to prove a second one is the clock that was missing when the last repair failed.
-        var anyComplete = probed.Any(item => item.Outcome.IsSuccess);
+        // only on the two nearest, and it repairs the nearest failing seed even when another seed probed complete:
+        // a complete probe is not the promise, the ordered picture is, so the repaired seed enters the contest
+        // the complete ones are in and the selector's own comparison decides between them (refactor 28 D2).
+        // The cheap path has only its own short deadline (GraphSearchBudget.MaximumCheapPathTime) and a short
+        // repair, but it asks the same question in the same order and answers as soon as one seed yields a
+        // picture: a pass that gave up on the first seed in draft order lost the picture that the seed beside it
+        // could have drawn. Both stop at the first seed they complete — the reader gets one arrangement, and the
+        // clock it takes to prove a second one is the clock that was missing when the last repair failed.
         var nearestFirst = probed
-            .Where(item => !item.Outcome.IsSuccess && !(refine && anyComplete))
+            .Where(item => !item.Outcome.IsSuccess)
             .OrderBy(item => item.Outcome.Failures.Count).ThenBy(item => item.Ordinal)
             .ToList();
         var repairs = (refine ? nearestFirst.Take(MaximumRepairedSeeds) : nearestFirst)

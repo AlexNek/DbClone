@@ -50,7 +50,17 @@ internal sealed record GraphPageBaseline(
     /// <summary>The page a fixture states when the reader has carried no card and switched off nothing.</summary>
     /// <param name="view">The graph as the fixture hands it over.</param>
     /// <returns>The emitted document's markup.</returns>
-    public static string PageOf(RelationshipGraphView view) => Built(view, builder => builder.Build(view));
+    public static string PageOf(RelationshipGraphView view) => PageOfWithFacts(view).OrThrow().Html;
+
+    /// <summary>
+    /// The same page, with the facts it was built under: a caller that judges a recorded row has to know whether
+    /// the watchdog ended the search, because a cut search draws the cheap arrangement — a page that differs from
+    /// the recorded one by how fast the machine was rather than by anything the tree changed.
+    /// </summary>
+    /// <param name="view">The graph as the fixture hands it over.</param>
+    /// <returns>The build; <see cref="RelationshipDocumentResult.IsDegraded"/> states whether the clock cut it.</returns>
+    public static RelationshipDocumentResult PageOfWithFacts(RelationshipGraphView view) =>
+        Result(view, builder => builder.Build(view));
 
     /// <summary>
     /// The page the <b>Re-arrange</b> command states over a picture no hand carried: the painted place of every
@@ -83,6 +93,15 @@ internal sealed record GraphPageBaseline(
     /// <returns>The emitted document's markup.</returns>
     private static string Built(
         RelationshipGraphView view,
+        Func<RelationshipDocumentBuilder, RelationshipDocumentResult> build) =>
+        Result(view, build).OrThrow().Html;
+
+    /// <summary>Builds one document with the real three stages and refuses a failure.</summary>
+    /// <param name="view">The graph as the fixture hands it over.</param>
+    /// <param name="build">The command the page is asked of.</param>
+    /// <returns>The build itself, so a caller can read the facts it states.</returns>
+    private static RelationshipDocumentResult Result(
+        RelationshipGraphView view,
         Func<RelationshipDocumentBuilder, RelationshipDocumentResult> build)
     {
         var builder = new RelationshipDocumentBuilder(
@@ -92,6 +111,6 @@ internal sealed record GraphPageBaseline(
         var result = build(builder);
         result.IsSuccess.Should().BeTrue($"the picture is drawn, not refused: {result.Failure?.Message}");
 
-        return result.Document!.Html;
+        return result;
     }
 }

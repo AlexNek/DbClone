@@ -102,6 +102,24 @@ public sealed class GraphLabelPlacementTests
         }
     }
 
+    [Fact]
+    public void A_cut_while_the_labels_are_being_set_keeps_each_label_on_its_own_route()
+    {
+        // The pair the first fact moves apart, handed with the request's clock already fired: there is no room
+        // left to choose, so every word stays at the share its route was handed and the picture is still the
+        // complete one rather than a thrown request (refactor 27, D1).
+        var lanes = new[] { Lane(0, 200, 100, 90, 1 / 3.0), Lane(1, 200, 118, 108, 2 / 3.0) };
+
+        var placed = GraphLabelPlacement.Place(
+            [Card(0, 0, 90), Card(1, 320, 80)],
+            lanes,
+            [(0, 1), (0, 1)],
+            [Source, Target],
+            new CancellationToken(canceled: true));
+
+        placed.Should().Equal(lanes, "a cut request answers with the routes it was handed");
+    }
+
     /// <summary>A lane between two ports, carrying the label place the family rule handed it with.</summary>
     private static EdgeRoute Lane(int edge, double length, double child, double parent, double share) =>
         new(

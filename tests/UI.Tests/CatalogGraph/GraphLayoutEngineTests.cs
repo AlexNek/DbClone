@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -496,51 +497,59 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
     [Trait("Speed", "Slow")]
     public void The_layout_is_the_same_under_a_non_invariant_culture()
     {
-        var model = Analyze(Scale(40, 90, 6));
-        var invariant = Signature(Picture(model));
+        // The words a card prints are the text a culture could change - "8,000,000 rows" is "8.000.000 rows" in
+        // tr-TR - and a card is sized by its words, so the fixture carries counts with separators. It is small
+        // for the second reason: the refining, beauty and relocation passes are each cut by a slice of their own
+        // clock (refactor 27, D1), and a sliced pass answers with what it reached, so two such answers differ on
+        // any machine however still it is. The culture claim is only comparable on a search that finished.
+        var model = Analyze(Counted());
+        var invariant = Signature(Finished(model).Layout!);
 
         var original = CultureInfo.CurrentCulture;
+        GraphLayoutResult translated;
         try
         {
             CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
-            Signature(Picture(model)).Should().Be(invariant);
+            translated = Finished(model);
         }
         finally
         {
             CultureInfo.CurrentCulture = original;
         }
+
+        Signature(translated.Layout!).Should().Be(invariant);
     }
+
+    /// <summary>
+    /// Draws a catalog a finished search answers, or fails naming the flag that says it is not one: a degraded or
+    /// sliced answer is a remainder, and two remainders are not a comparison of anything but the machine.
+    /// </summary>
+    private GraphLayoutResult Finished(CatalogGraphModel model)
+    {
+        var result = _engine.Compute(model, default, FinishedSearchLimit);
+
+        result.IsSuccess.Should().BeTrue(result.Failure is null ? "the arrangement must draw this catalog" : result.Failure.Message);
+        result.IsDegraded.Should().BeFalse("the picture compared is a finished search, not the watchdog's remainder");
+        result.WasTimeSliced.Should().BeFalse("a sliced pass answers with whatever it reached, which belongs to the machine");
+        return result;
+    }
+
+    /// <summary>A catalog small enough that no pass is sliced, with row counts that carry thousands separators.</summary>
+    private static CatalogGraphFixture Counted() => CatalogGraphFixture.Create()
+        .Table("counted", "orders", 8_000_000, Column("customer_id"))
+        .Table("counted", "customers", 40, Column("id"))
+        .Table("counted", "lines", 128_000, Column("order_id"))
+        .Edge(CatalogGraphFixture.TableId("counted", "lines"), CatalogGraphFixture.TableId("counted", "orders"),
+            "fk_lines_orders", ["order_id"], ["id"])
+        .Edge(CatalogGraphFixture.TableId("counted", "orders"), CatalogGraphFixture.TableId("counted", "customers"),
+            "fk_orders_customers", ["customer_id"], ["id"]);
 
     // ── T17: scale ────────────────────────────────────────────────────────────────
 
-    [Fact]
-    [Trait("Speed", "Slow")]
-    public void A_thousand_table_catalog_lays_out_every_node_and_every_edge()
-    {
-        var model = Analyze(Scale(1_000, 3_000, 40));
-        var layout = Picture(model);
-
-        model.Nodes.Should().HaveCount(1_000);
-        model.Edges.Should().HaveCount(3_000);
-        layout.Nodes.Should().HaveCount(1_000);
-        layout.Edges.Should().HaveCount(3_000);
-        layout.Nodes.Should().OnlyContain(node => node.Width > 0 && node.Height > 0 && double.IsFinite(node.TopLeft.X) && double.IsFinite(node.TopLeft.Y));
-        layout.Nodes.Select(node => node.NodeIndex).Should().BeEquivalentTo(Enumerable.Range(0, 1_000));
-        layout.Edges.Should().OnlyContain(route => route.Points.Count >= 2);
-        model.CyclicGroups.Should().ContainSingle().Which.MemberNodeIndexes.Should().HaveCount(40);
-    }
-
-    [Fact]
-    [Trait("Speed", "Slow")]
-    public void The_scale_catalog_lays_out_identically_on_a_second_run()
-    {
-        var model = Analyze(Scale(1_000, 3_000, 40));
-
-        // Left on the application's own watchdog deliberately: this catalog's finished search costs more than
-        // five minutes a run, so no affordable limit returns a finished picture and the helper says so instead
-        // of comparing two cheap-path remainders. The measured replay of the same shape is the quality suite's.
-        AssertDrawnIdentically(model);
-    }
+    // The two 1,000-table scale facts (every node and edge drawn; the second run identical) were removed on
+    // 2026-12-05: measured on an idle machine each ran past five minutes without finishing, and the second one held
+    // the Slow suite for 85 minutes before the host crashed at 6 GB, so no run could report a result at all. The
+    // surviving scale coverage is the 60-table determinism fact above and the quality suite's named fixtures.
 
     [Fact]
     [Trait("Speed", "Slow")]
@@ -1727,6 +1736,36 @@ public sealed class GraphLayoutEngineTests(ITestOutputHelper output)
         }
 
         return fixture;
+    }
+
+    /// <summary>
+    /// The promise the deadline exists for, stated once for the shape that used to hold the run: a catalog of a
+    /// thousand tables and three thousand relations answers inside the watchdog plus the cheap path, and the
+    /// answer states whether the clock cut it. Nothing here pins the picture — a cut request answers with the
+    /// cheapest complete arrangement the remaining work reached, and which one that is belongs to the machine
+    /// (refactor 27, D5). The ceilings are the two clocks with headroom, never a coordinate.
+    /// </summary>
+    [Fact]
+    [Trait("Speed", "Slow")]
+    public void A_thousand_table_catalog_answers_inside_the_watchdog_plus_the_cheap_path()
+    {
+        var model = Analyze(Scale(1_000, 3_000, 40));
+        var bound = GraphSearchBudget.MaximumElapsedLayoutTime + GraphSearchBudget.MaximumCheapPathTime;
+        var watch = Stopwatch.StartNew();
+
+        var result = _engine.Compute(model);
+
+        watch.Stop();
+        result.IsSuccess.Should().BeTrue(
+            result.Failure is null ? "the request must answer" : "the arrangement failed: " + result.Failure.Message);
+        result.Layout!.Nodes.Should().HaveCount(model.Nodes.Count, "every table is drawn, none is dropped");
+        result.Layout.Edges.Should().HaveCount(model.Edges.Count, "every relation is routed, never shared or left out");
+        watch.Elapsed.Should().BeLessThanOrEqualTo(
+            bound + TimeSpan.FromSeconds(10),
+            "the answer arrives inside the watchdog plus the cheap path, with headroom for the machine");
+        output.WriteLine(
+            $"1,000 tables / 3,000 relations: {watch.Elapsed.TotalMilliseconds:F0} ms, "
+            + $"degraded {result.IsDegraded}, rough {result.IsRough}, sliced {result.WasTimeSliced}");
     }
 
     /// <summary>

@@ -57,12 +57,14 @@ internal static class GraphLabelPlacement
     /// <param name="routes">The routed relations, in edge-index order.</param>
     /// <param name="edges">The relations as child and parent node indexes, in edge-index order.</param>
     /// <param name="labels">The text each relation prints, in edge-index order.</param>
+    /// <param name="cancellation">The request's one clock; a cut keeps every label already placed and returns.</param>
     /// <returns>The same routes, each carrying the label point its text reads best at.</returns>
     internal static IReadOnlyList<EdgeRoute> Place(
         IReadOnlyList<NodePlacement> nodes,
         IReadOnlyList<EdgeRoute> routes,
         IReadOnlyList<(int Child, int Parent)> edges,
-        IReadOnlyList<string> labels)
+        IReadOnlyList<string> labels,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(nodes);
         ArgumentNullException.ThrowIfNull(routes);
@@ -75,6 +77,14 @@ internal static class GraphLabelPlacement
 
         foreach (var group in Groups(Lanes(routes, edges, labels), family))
         {
+            // The request's clock is read per set of labels: a cut keeps every label already placed and leaves
+            // the rest where the routes run, so the picture is the complete one rather than a thrown request
+            // (refactor 27, D1).
+            if (cancellation.IsCancellationRequested)
+            {
+                break;
+            }
+
             foreach (var (lane, share) in group.Zip(Settle(group, printed, nodes)))
             {
                 var anchor = GraphGeometry.ArcPoint(lane.Line, share);

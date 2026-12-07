@@ -30,6 +30,7 @@ internal static class GraphClusterArranger
     /// <param name="clustered">The cluster set (node-local labels, members, modularity).</param>
     /// <param name="locals">Each cluster's local layout (nodes, top-lefts, width, height).</param>
     /// <param name="profile">The component's profile (edges, card widths).</param>
+    /// <param name="cancellation">The request's one clock, read between stages, boxes and rounds.</param>
     /// <returns>
     /// The top-left of every cluster box, the horizontal/vertical mirror chosen for every cluster's
     /// content, and the canvas dimensions covering every box.
@@ -37,13 +38,14 @@ internal static class GraphClusterArranger
     public static (IReadOnlyList<GraphPoint> Offsets, IReadOnlyList<(bool Horizontal, bool Vertical)> Flips, double Width, double Height) Arrange(
         GraphClusterSet clustered,
         IReadOnlyList<GraphLocalLayout> locals,
-        GraphLayoutProfile profile)
+        GraphLayoutProfile profile,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(clustered);
         ArgumentNullException.ThrowIfNull(locals);
         ArgumentNullException.ThrowIfNull(profile);
 
-        var layout = new Placement(clustered, locals, profile);
+        var layout = new Placement(clustered, locals, profile, cancellation);
         layout.Arrange();
 
         // Normalize to origin; the canvas spans every box's right and bottom edge.
@@ -95,11 +97,17 @@ internal static class GraphClusterArranger
         /// <summary>The local index of each node inside its cluster, parallel to the profile's nodes.</summary>
         private readonly int[] _localAt;
 
-        public Placement(GraphClusterSet clustered, IReadOnlyList<GraphLocalLayout> locals, GraphLayoutProfile profile)
+        /// <summary>The request's one clock, read between stages, boxes and rounds.</summary>
+        private readonly CancellationToken _cancellation;
+
+        public Placement(
+            GraphClusterSet clustered, IReadOnlyList<GraphLocalLayout> locals, GraphLayoutProfile profile,
+            CancellationToken cancellation)
         {
             _clustered = clustered;
             _locals = locals;
             _profile = profile;
+            _cancellation = cancellation;
             _count = clustered.Members.Count;
             _boxWidth = new double[_count];
             _boxHeight = new double[_count];
@@ -144,6 +152,7 @@ internal static class GraphClusterArranger
 
         public void Arrange()
         {
+            _cancellation.ThrowIfCancellationRequested();
             PlaceBands();
             ChooseMirrors();
             TidyOrder();
@@ -315,6 +324,7 @@ internal static class GraphClusterArranger
 
             for (var pass = 0; pass < Sweeps; pass++)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 for (var rank = 1; rank <= _maxRank; rank++)
                 {
                     OrderAndPack(_bands[rank], _slotX);
@@ -362,6 +372,7 @@ internal static class GraphClusterArranger
 
             for (var round = 0; round < OrderRounds; round++)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 var improved = false;
 
                 for (var rank = 0; rank <= _maxRank; rank++)
@@ -487,6 +498,7 @@ internal static class GraphClusterArranger
         {
             for (var cluster = 0; cluster < _count; cluster++)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 var best = false;
                 var bestCost = double.MaxValue;
                 foreach (var horizontal in new[] { false, true })
@@ -522,6 +534,7 @@ internal static class GraphClusterArranger
         {
             for (var round = 0; round < GroundRounds; round++)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 var improved = false;
 
                 for (var cluster = 0; cluster < _count; cluster++)

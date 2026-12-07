@@ -71,6 +71,16 @@ internal sealed class GraphLayoutEngine
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(places);
 
+        // One clock for the whole request (refactor 27, D1): the search's watchdog, the reader's draft and the
+        // label placement all answer to this token, so the stages beside the search stop with it instead of
+        // running on after the deadline has already gone.
+        var limit = timeLimit ?? GraphSearchBudget.MaximumElapsedLayoutTime;
+        using var requestDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        if (limit >= TimeSpan.Zero)
+        {
+            requestDeadline.CancelAfter(limit);
+        }
+
         if (model.Nodes.Count == 0)
         {
             return GraphLayoutResult.Success(
@@ -99,7 +109,9 @@ internal sealed class GraphLayoutEngine
         // model to join the references against: the selector and the seed list are each handed a profile, and a
         // profile states no table reference at all (plan D1, review E10).
         var outcome = new GraphLayoutSelector().Select(
-            profile, cancellation: cancellation, timeLimit: timeLimit, reader: GraphReaderSeed.Place(model, profile, places));
+            profile, cancellation: cancellation, timeLimit: timeLimit,
+            reader: GraphReaderSeed.Place(model, profile, places, requestDeadline.Token),
+            deadline: requestDeadline.Token);
 
         if (outcome.Best is not { } best)
         {
@@ -113,16 +125,23 @@ internal sealed class GraphLayoutEngine
         }
 
         // The arrows are placed by the picture's own rules; the words a reader reveals come after them, because
-        // a label answers to the ink around it and to nothing else. No port, route or crossing moves here.
+        // a label answers to the ink around it and to nothing else. No port, route or crossing moves here. A
+        // request the deadline has already outrun keeps the labels it placed and nothing throws: the cut is
+        // carried into the picture's own note instead (refactor 27, D1).
         var routes = GraphLabelPlacement.Place(
             best.Layout.Nodes,
             best.Routes,
             profile.Edges,
-            [.. model.Edges.Select(edge => edge.PictureLabel)]);
+            [.. model.Edges.Select(edge => edge.PictureLabel)],
+            requestDeadline.Token);
+
+        // The two stages outside the search answer to the same clock, so their cut is the request's own
+        // degradation whether or not the search itself had to report one.
+        var cut = requestDeadline.IsCancellationRequested && !cancellation.IsCancellationRequested;
 
         return GraphLayoutResult.Success(
             new CatalogGraphLayout(best.Layout.Nodes, routes, best.Layout.Width, best.Layout.Height),
-            outcome.IsDegraded,
+            outcome.IsDegraded || cut,
             outcome.IsRough,
             GraphLayoutFacts.Of(best, profile, model, ends, outcome),
             outcome.WasTimeSliced);

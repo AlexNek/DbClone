@@ -7,16 +7,22 @@ internal static class GraphComponentPacker
     /// <param name="name">The seed's name.</param>
     /// <param name="profile">The graph facts, for the card widths.</param>
     /// <param name="locals">The components' local layouts.</param>
+    /// <param name="cancellation">The request's one clock, read between components.</param>
     /// <returns>The draft with absolute placements.</returns>
-    public static GraphDraftLayout Pack(string name, GraphLayoutProfile profile, IReadOnlyList<GraphLocalLayout> locals) =>
-        Pack(name, profile.Widths, locals);
+    public static GraphDraftLayout Pack(
+        string name, GraphLayoutProfile profile, IReadOnlyList<GraphLocalLayout> locals,
+        CancellationToken cancellation = default) =>
+        Pack(name, profile.Widths, locals, cancellation);
 
     /// <summary>Packs the components with explicit card widths, which repair may have widened.</summary>
     /// <param name="name">The seed's name.</param>
     /// <param name="widths">The card width of every node.</param>
     /// <param name="locals">The components' local layouts.</param>
+    /// <param name="cancellation">The request's one clock, read between components.</param>
     /// <returns>The draft with absolute placements.</returns>
-    public static GraphDraftLayout Pack(string name, IReadOnlyList<double> widths, IReadOnlyList<GraphLocalLayout> locals)
+    public static GraphDraftLayout Pack(
+        string name, IReadOnlyList<double> widths, IReadOnlyList<GraphLocalLayout> locals,
+        CancellationToken cancellation = default)
     {
         var ordered = locals.OrderBy(local => local.Nodes[0]).ToArray();
         var (offsets, width, height) = PackBoxes(ordered.Select(local => (local.Width, local.Height)).ToArray());
@@ -24,6 +30,7 @@ internal static class GraphComponentPacker
 
         for (var box = 0; box < ordered.Length; box++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var local = ordered[box];
             for (var at = 0; at < local.Nodes.Count; at++)
             {

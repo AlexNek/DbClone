@@ -16,17 +16,22 @@ internal static class GraphCardSeparator
     /// <param name="widths">The card widths by node index.</param>
     /// <param name="gap">The empty space to keep between two cards.</param>
     /// <param name="passes">The most passes to make.</param>
+    /// <param name="cancellation">The request's one clock, read between passes.</param>
     /// <returns>Whether the last pass found nothing to move.</returns>
-    public static bool Separate(IReadOnlyList<int> nodes, double[] centreX, double[] centreY, IReadOnlyList<double> widths, double gap, int passes)
+    public static bool Separate(
+        IReadOnlyList<int> nodes, double[] centreX, double[] centreY, IReadOnlyList<double> widths, double gap,
+        int passes, CancellationToken cancellation = default)
     {
         for (var pass = 0; pass < passes; pass++)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (!Pass(nodes, centreX, centreY, widths, gap))
             {
                 return true;
             }
         }
 
+        cancellation.ThrowIfCancellationRequested();
         return !Pass(nodes, centreX, centreY, widths, gap);
     }
 
@@ -38,10 +43,13 @@ internal static class GraphCardSeparator
     /// <param name="centreX">Each card's centre x; updated in place.</param>
     /// <param name="centreY">Each card's centre y; updated in place.</param>
     /// <param name="widths">The card widths by node index.</param>
-    public static void Settle(IReadOnlyList<int> nodes, double[] centreX, double[] centreY, IReadOnlyList<double> widths)
+    /// <param name="cancellation">The request's one clock, read between passes and between cards.</param>
+    public static void Settle(
+        IReadOnlyList<int> nodes, double[] centreX, double[] centreY, IReadOnlyList<double> widths,
+        CancellationToken cancellation = default)
     {
-        Separate(nodes, centreX, centreY, widths, GraphPlacementConstants.CardGap, GraphSearchBudget.MaximumSeparationPasses);
-        Legalize(nodes, centreX, centreY, widths, GraphPlacementConstants.CardGap / 2);
+        Separate(nodes, centreX, centreY, widths, GraphPlacementConstants.CardGap, GraphSearchBudget.MaximumSeparationPasses, cancellation);
+        Legalize(nodes, centreX, centreY, widths, GraphPlacementConstants.CardGap / 2, cancellation);
     }
 
     /// <summary>
@@ -49,7 +57,9 @@ internal static class GraphCardSeparator
     /// down to just below the card it hits and tries again. Only a card that is still in the way moves, and
     /// the walk always ends because a card only ever moves down.
     /// </summary>
-    private static void Legalize(IReadOnlyList<int> nodes, double[] x, double[] y, IReadOnlyList<double> widths, double gap)
+    private static void Legalize(
+        IReadOnlyList<int> nodes, double[] x, double[] y, IReadOnlyList<double> widths, double gap,
+        CancellationToken cancellation)
     {
         var cell = widths.Max() + gap;
         var placed = new Dictionary<(long, long), List<int>>();
@@ -60,6 +70,7 @@ internal static class GraphCardSeparator
         {
             while (Blocker(nodes, x, y, widths, gap, placed, cell, at) is { } hit)
             {
+                cancellation.ThrowIfCancellationRequested();
                 y[at] = y[hit] + GraphCard.Height + gap + 1e-6;
             }
 

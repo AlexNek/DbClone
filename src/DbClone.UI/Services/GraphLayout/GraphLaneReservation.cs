@@ -29,6 +29,9 @@ internal sealed class GraphLaneReservation
     private readonly SortedDictionary<int, (double Radius, double Step)> _rings;
     private readonly GraphPoint _core;
 
+    /// <summary>The request's one clock, read between relations, rounds and steps.</summary>
+    private readonly CancellationToken _cancellation;
+
     private GraphLaneReservation(
         IReadOnlyList<int> nodes,
         double[] x,
@@ -36,7 +39,8 @@ internal sealed class GraphLaneReservation
         IReadOnlyList<double> widths,
         int[] ring,
         IReadOnlyDictionary<int, (double Radius, double Step)> rings,
-        (int Child, int Parent)[] relations)
+        (int Child, int Parent)[] relations,
+        CancellationToken cancellation)
     {
         (_nodes, _x, _y, _widths, _ring, _relations) = (nodes, x, y, widths, ring, relations);
         _rings = new SortedDictionary<int, (double Radius, double Step)>(rings.ToDictionary(pair => pair.Key, pair => pair.Value));
@@ -44,8 +48,10 @@ internal sealed class GraphLaneReservation
         _core = new GraphPoint(inner.Average(at => x[at]), inner.Average(at => y[at]));
         _cards = Enumerable.Range(0, nodes.Count).Select(Card).ToArray();
         _blocks = new int[relations.Length];
+        _cancellation = cancellation;
         for (var relation = 0; relation < relations.Length; relation++)
         {
+            _cancellation.ThrowIfCancellationRequested();
             _blocks[relation] = Count(relation);
         }
     }
@@ -58,6 +64,7 @@ internal sealed class GraphLaneReservation
     /// <param name="ring">The ring number of each card, by position.</param>
     /// <param name="rings">The radius and the step the component recorded for each ring it laid out.</param>
     /// <param name="relations">The component's relations as positions, self-references left out.</param>
+    /// <param name="cancellation">The request's one clock; a cut leaves the catalogue without this seed.</param>
     public static void Reserve(
         IReadOnlyList<int> nodes,
         double[] x,
@@ -65,7 +72,8 @@ internal sealed class GraphLaneReservation
         IReadOnlyList<double> widths,
         int[] ring,
         IReadOnlyDictionary<int, (double Radius, double Step)> rings,
-        (int Child, int Parent)[] relations)
+        (int Child, int Parent)[] relations,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(nodes);
         if (relations.Length == 0 || nodes.Count < 3)
@@ -73,7 +81,7 @@ internal sealed class GraphLaneReservation
             return;
         }
 
-        var reservation = new GraphLaneReservation(nodes, x, y, widths, ring, rings, relations);
+        var reservation = new GraphLaneReservation(nodes, x, y, widths, ring, rings, relations, cancellation);
         if (reservation.Hidden() > 0)
         {
             reservation.Turn();
@@ -107,6 +115,7 @@ internal sealed class GraphLaneReservation
     {
         for (var round = 0; round < GraphSearchBudget.MaximumReservationRounds; round++)
         {
+            _cancellation.ThrowIfCancellationRequested();
             var moved = false;
             foreach (var at in Starved().OrderBy(at => _nodes[at]))
             {
@@ -160,6 +169,7 @@ internal sealed class GraphLaneReservation
         var angle = Math.Atan2(dy, dx);
         for (var step = 1; step <= GraphSearchBudget.MaximumReservationSteps; step++)
         {
+            _cancellation.ThrowIfCancellationRequested();
             var turned = angle + (direction * step * GraphSearchBudget.ReservationAngleStep);
             var (nx, ny) = (_core.X + (radius * Math.Cos(turned)), _core.Y + (radius * Math.Sin(turned)));
             if (Overlaps(at, nx, ny))
@@ -234,6 +244,7 @@ internal sealed class GraphLaneReservation
         var grew = true;
         while (grew && growths < GraphSearchBudget.MaximumReservationGrowths && Hidden() > 0)
         {
+            _cancellation.ThrowIfCancellationRequested();
             grew = false;
             foreach (var ring in _rings.Keys.Where(key => key > 0).ToArray())
             {
