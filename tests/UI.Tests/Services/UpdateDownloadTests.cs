@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -185,6 +186,148 @@ public sealed class UpdateDownloadTests : IDisposable
         {
             locked?.Dispose();
         }
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1223)]
+    public async Task FailedLaunchRemovesVerifiedDownloadAndPreservesOriginalError(int errorCode)
+    {
+        var target = Target;
+        var service = CreateService();
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+        var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+        var failure = new Win32Exception(errorCode, "fictional launch failure");
+        var shutdownCalled = false;
+
+        var error = await Assert.ThrowsAsync<Win32Exception>(() => service.LaunchInstallerAsync(
+            path, _ => throw failure, () => { shutdownCalled = true; return Task.CompletedTask; }));
+
+        Assert.Same(failure, error);
+        Assert.False(shutdownCalled);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task RepeatedFailedLaunchesRemoveOnlyTheirOwnDownloads()
+    {
+        var service = CreateService();
+        var first = Target;
+        var second = Target;
+        var retained = Target;
+        Directory.CreateDirectory(retained.Folder);
+        File.WriteAllBytes(retained.FilePath, Payload);
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+
+        foreach (var target in new[] { first, second })
+        {
+            var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+            await Assert.ThrowsAsync<Win32Exception>(() => service.LaunchInstallerAsync(
+                path, _ => throw new Win32Exception(1223), () => Task.CompletedTask));
+            Assert.False(File.Exists(path));
+        }
+
+        Assert.NotEqual(first.FilePath, second.FilePath);
+        Assert.Equal(new[] { retained.FilePath }, Directory.GetFiles(retained.Folder));
+        Assert.Equal(Payload, File.ReadAllBytes(retained.FilePath));
+        Assert.Equal(new[] { Url, Url }, handler.RequestedUrls);
+    }
+
+    [Fact]
+    public async Task LockedCleanupDoesNotMaskOriginalLaunchFailure()
+    {
+        var target = Target;
+        var service = CreateService();
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+        var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+        var failure = new Win32Exception(5, "fictional launch failure");
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var error = await Assert.ThrowsAsync<Win32Exception>(() => service.LaunchInstallerAsync(
+            path, _ => throw failure, () => Task.CompletedTask));
+
+        Assert.Same(failure, error);
+        Assert.True(File.Exists(path));
+        Assert.Equal(Payload.Length, locked.Length);
+    }
+
+    [Fact]
+    public async Task SuccessfulLaunchKeepsVerifiedDownloadAndRequestsShutdownAfterLaunch()
+    {
+        var target = Target;
+        var service = CreateService();
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+        var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+        var calls = new List<string>();
+        service.InstallProgressChanged += (_, args) =>
+        {
+            Assert.Equal(InstallProgressState.Launching, args.State);
+            calls.Add("launching");
+        };
+
+        await service.LaunchInstallerAsync(path, startInfo =>
+        {
+            Assert.Equal(path, startInfo.FileName);
+            Assert.Equal("/passive /norestart /relaunch", startInfo.Arguments);
+            Assert.True(startInfo.UseShellExecute);
+            Assert.Equal(Payload, File.ReadAllBytes(path));
+            calls.Add("launch");
+        }, () =>
+        {
+            Assert.True(File.Exists(path));
+            calls.Add("shutdown");
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(new[] { "launching", "launch", "shutdown" }, calls);
+        Assert.Equal(Payload, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ShutdownFailureAfterLaunchPreservesInstallerAndOriginalError(bool synchronous)
+    {
+        var target = Target;
+        var service = CreateService();
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+        var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+        var failure = new InvalidOperationException("fictional shutdown failure");
+        var launchCalled = false;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.LaunchInstallerAsync(
+            path, _ => launchCalled = true, () => synchronous ? throw failure : Task.FromException(failure)));
+
+        Assert.Same(failure, error);
+        Assert.True(launchCalled);
+        Assert.Equal(Payload, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public async Task LaunchProgressFailureRemovesDownloadWithoutStartingInstaller()
+    {
+        var target = Target;
+        var service = CreateService();
+        using var handler = new StubUpdateHttpHandler(_ => PayloadResponse());
+        using var http = new HttpClient(handler);
+        var path = await service.DownloadInstallerAsync(Url, target, http, Digest);
+        var failure = new InvalidOperationException("fictional launch progress failure");
+        service.InstallProgressChanged += (_, _) => throw failure;
+        var launchCalled = false;
+        var shutdownCalled = false;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.LaunchInstallerAsync(
+            path, _ => launchCalled = true, () => { shutdownCalled = true; return Task.CompletedTask; }));
+
+        Assert.Same(failure, error);
+        Assert.False(launchCalled);
+        Assert.False(shutdownCalled);
+        Assert.False(File.Exists(path));
     }
 
     private static HttpResponseMessage PayloadResponse() =>

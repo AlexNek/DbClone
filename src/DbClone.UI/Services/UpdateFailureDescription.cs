@@ -7,13 +7,15 @@ namespace DbClone.UI.Services;
 
 internal static class UpdateFailureDescription
 {
-    internal static string Describe(Exception exception, string? targetFolder)
+    internal static string Describe(Exception exception, string? targetFolder, EUpdatePhase phase)
     {
         var code = WindowsErrorCode(exception);
         return code switch
         {
             32 or 33 => "The installer file is still in use by a previous attempt. Try again.",
             112 or 39 => "There is not enough disk space to save the installer. Free some space and try again.",
+            5 when phase == EUpdatePhase.LaunchingInstaller =>
+                "Permission denied when starting the installer. Check that it is allowed to run on this computer and try again.",
             5 => $"Permission denied for the update folder '{targetFolder ?? "unknown"}'. Check folder permissions and try again.",
             1223 => "Installation was cancelled in the User Account Control prompt.",
             225 or 226 => "Windows reported that antivirus software blocked the installer.",

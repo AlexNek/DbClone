@@ -198,6 +198,7 @@ public sealed class UpdateService : IUpdateService
     private async Task InstallUpdateAsync(UpdateInfoEventArgs args)
     {
         UpdateInstallerTarget? target = null;
+        var phase = EUpdatePhase.SavingInstaller;
         try
         {
             target = UpdateInstallerTarget.Create(Path.GetTempPath(), args.CurrentVersion);
@@ -205,6 +206,29 @@ public sealed class UpdateService : IUpdateService
             // launches .exe installers without arguments (interactive setup).
             var installerPath = await DownloadInstallerAsync(args.DownloadURL, target).ConfigureAwait(false);
 
+            phase = EUpdatePhase.LaunchingInstaller;
+            await LaunchInstallerAsync(
+                installerPath,
+                startInfo => Process.Start(startInfo),
+                () => UiDispatcher.InvokeAsync(() => System.Windows.Application.Current.Shutdown())).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Update install failed");
+
+            var userMessage = UpdateFailureDescription.Describe(ex, target?.Folder, phase);
+
+            InstallProgressChanged?.Invoke(
+                this,
+                new InstallProgressEventArgs(InstallProgressState.Failed, userMessage));
+        }
+    }
+
+    internal async Task LaunchInstallerAsync(
+        string installerPath, Action<ProcessStartInfo> launch, Func<Task> shutdown)
+    {
+        try
+        {
             InstallProgressChanged?.Invoke(
                 this,
                 new InstallProgressEventArgs(InstallProgressState.Launching));
@@ -214,26 +238,21 @@ public sealed class UpdateService : IUpdateService
                 installerPath,
                 InstallerArguments);
 
-            Process.Start(new ProcessStartInfo
+            launch(new ProcessStartInfo
             {
                 FileName = installerPath,
                 Arguments = InstallerArguments,
                 UseShellExecute = true
             });
-
-            // The installer has started — close the app so files can be replaced.
-            await UiDispatcher.InvokeAsync(() => System.Windows.Application.Current.Shutdown());
         }
-        catch (Exception ex)
+        catch
         {
-            _logger.LogWarning(ex, "Update install failed");
-
-            var userMessage = UpdateFailureDescription.Describe(ex, target?.Folder);
-
-            InstallProgressChanged?.Invoke(
-                this,
-                new InstallProgressEventArgs(InstallProgressState.Failed, userMessage));
+            TryDeleteInstaller(installerPath);
+            throw;
         }
+
+        // The installer has started — close the app so files can be replaced.
+        await shutdown().ConfigureAwait(false);
     }
 
     private async Task<string> DownloadInstallerAsync(string url, UpdateInstallerTarget target)

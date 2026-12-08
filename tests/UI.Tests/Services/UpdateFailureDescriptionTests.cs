@@ -32,7 +32,7 @@ public sealed class UpdateFailureDescriptionTests
     }
 
     [Fact]
-    public void AccessDeniedNamesExplicitFolderAndPermissionNotAntivirus()
+    public void SaveAccessDenialNamesExplicitFolderAndPermissionNotAntivirus()
     {
         foreach (var exception in WindowsErrors(5).Append(new UnauthorizedAccessException("zugriff refusé")))
         {
@@ -40,6 +40,18 @@ public sealed class UpdateFailureDescriptionTests
             Assert.Contains(Folder, message);
             Assert.Contains("permission", message, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("zugriff refusé", message);
+            AssertNoAntivirus(message);
+        }
+    }
+
+    [Fact]
+    public void LaunchAccessDenialNamesTheLaunchNotTheUpdateFolder()
+    {
+        foreach (var exception in WindowsErrors(5).Append(new UnauthorizedAccessException("zugriff refusé")))
+        {
+            var message = Describe(exception, EUpdatePhase.LaunchingInstaller);
+            Assert.Contains("starting the installer", message);
+            Assert.DoesNotContain(Folder, message);
             AssertNoAntivirus(message);
         }
     }
@@ -125,7 +137,8 @@ public sealed class UpdateFailureDescriptionTests
         }
     }
 
-    private static string Describe(Exception exception) => UpdateFailureDescription.Describe(exception, Folder);
+    private static string Describe(Exception exception, EUpdatePhase phase = EUpdatePhase.SavingInstaller) =>
+        UpdateFailureDescription.Describe(exception, Folder, phase);
 
     private static void AssertNoAntivirus(string message) =>
         Assert.DoesNotContain("antivirus", message, StringComparison.OrdinalIgnoreCase);
