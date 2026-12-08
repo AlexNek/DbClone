@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-08
+
 ### Fixed
 - Release installers use the version named by their tag, including two-part tags; builds reject major, minor or patch mismatches with the application version, and update checks read the installed version without its build metadata.
 - The installer starts its bootstrapper from unpacked runtime files, removing the self-extraction delay that prevented it from connecting to the installation engine.
 - Update retries use a fresh download file, so a previous installer's locked file cannot block them; overlapping attempts are ignored, and failed downloads or launches trigger best-effort cleanup while launched installers remain available and checksum verification stays enforced.
 - Failed updates distinguish files in use, insufficient disk space, folder permissions, permission denied when starting the installer and cancelled elevation; antivirus is named only when Windows reports an antivirus error.
 
-## [1.5.0] - 2026-11-25
+## [1.5.0] - 2026-12-07
 
 ### Added
 - Database engines are loaded as plugins from a `plugins` folder next to the application and are no longer compiled into it; adding a new engine means dropping its adapter into that folder — no code change in the application or UI

@@ -87,16 +87,24 @@ public sealed class UpdateService : IUpdateService
 
     private readonly string _updateUrl;
 
-    private UpdateInfoEventArgs? _lastArgs;
+    private PendingInstall? _pendingInstall;
 
     /// <summary>
-    /// The SHA-256 the feed stated for the installer, or null when the release
-    /// publishes only a `.sha256` file beside it.
+    /// The SHA-256 stated by the feed being parsed, carried from the parse callback
+    /// to the completion callback that pairs it with the update it belongs to.
     /// </summary>
-    private string? _expectedSha256;
+    private string? _parsedSha256;
 
     private bool _reportErrors;
     private int _installInProgress;
+
+    /// <summary>
+    /// The update selected by the last completed check together with the SHA-256 its
+    /// feed stated for the installer, or null when the release publishes only a
+    /// `.sha256` file beside it. Held as one value so a later check cannot pair one
+    /// update's URL with another feed's digest.
+    /// </summary>
+    private sealed record PendingInstall(UpdateInfoEventArgs Args, string? ExpectedSha256);
 
     public UpdateService(ILogger<UpdateService> logger, IConfiguration configuration)
     {
@@ -128,7 +136,7 @@ public sealed class UpdateService : IUpdateService
             _updateUrl);
 
         _reportErrors = reportErrors;
-        _expectedSha256 = null;
+        _parsedSha256 = null;
 
         AutoUpdater.InstalledVersion = GetInstalledVersion();
         AutoUpdater.HttpUserAgent = "DbClone-AutoUpdater";
@@ -149,16 +157,16 @@ public sealed class UpdateService : IUpdateService
 
     public void InstallUpdate()
     {
-        if (_lastArgs is null)
+        var pending = _pendingInstall;
+        if (pending is null)
         {
             _logger.LogWarning("InstallUpdate called but no update is available");
             return;
         }
 
-        // Capture the update data now so the background task uses the args
+        // Capture the update and its digest now so the background task uses the pair
         // selected by this check, not a later OnCheckForUpdate reassignment.
-        var args = _lastArgs;
-        _ = InstallUpdate(() => InstallUpdateAsync(args));
+        _ = InstallUpdate(() => InstallUpdateAsync(pending));
     }
 
     internal Task InstallUpdate(Func<Task> operation)
@@ -195,16 +203,19 @@ public sealed class UpdateService : IUpdateService
         }
     }
 
-    private async Task InstallUpdateAsync(UpdateInfoEventArgs args)
+    private async Task InstallUpdateAsync(PendingInstall pending)
     {
         UpdateInstallerTarget? target = null;
         var phase = EUpdatePhase.SavingInstaller;
         try
         {
-            target = UpdateInstallerTarget.Create(Path.GetTempPath(), args.CurrentVersion);
+            target = UpdateInstallerTarget.Create(Path.GetTempPath(), pending.Args.CurrentVersion);
             // Download ourselves instead of AutoUpdater.DownloadUpdate, which
             // launches .exe installers without arguments (interactive setup).
-            var installerPath = await DownloadInstallerAsync(args.DownloadURL, target).ConfigureAwait(false);
+            var installerPath = await DownloadInstallerAsync(
+                pending.Args.DownloadURL,
+                target,
+                pending.ExpectedSha256).ConfigureAwait(false);
 
             phase = EUpdatePhase.LaunchingInstaller;
             await LaunchInstallerAsync(
@@ -255,11 +266,12 @@ public sealed class UpdateService : IUpdateService
         await shutdown().ConfigureAwait(false);
     }
 
-    private async Task<string> DownloadInstallerAsync(string url, UpdateInstallerTarget target)
+    private async Task<string> DownloadInstallerAsync(
+        string url, UpdateInstallerTarget target, string? expectedSha256)
     {
         using var http = new HttpClient();
         http.DefaultRequestHeaders.UserAgent.ParseAdd("DbClone-AutoUpdater");
-        return await DownloadInstallerAsync(url, target, http, _expectedSha256).ConfigureAwait(false);
+        return await DownloadInstallerAsync(url, target, http, expectedSha256).ConfigureAwait(false);
     }
 
     internal async Task<string> DownloadInstallerAsync(
@@ -416,13 +428,13 @@ public sealed class UpdateService : IUpdateService
 
         if (args.IsUpdateAvailable)
         {
-            _lastArgs = args;
+            _pendingInstall = new PendingInstall(args, _parsedSha256);
             var version = Version.TryParse(args.CurrentVersion, out var v) ? v : null;
             LastCheck = new UpdateCheckResult(true, version, args.DownloadURL, args.ChangelogURL);
         }
         else
         {
-            _lastArgs = null;
+            _pendingInstall = null;
             LastCheck = new UpdateCheckResult(false, null, null, null);
         }
 
@@ -490,7 +502,7 @@ public sealed class UpdateService : IUpdateService
         doc.LoadXml(data);
 
         // An XML feed states no checksum; the sibling `.sha256` file is used instead.
-        _expectedSha256 = null;
+        _parsedSha256 = null;
 
         var versionText = doc.SelectSingleNode("//version")?.InnerText ?? "";
         var downloadUrl = doc.SelectSingleNode("//url")?.InnerText ?? "";
@@ -590,7 +602,7 @@ public sealed class UpdateService : IUpdateService
             return;
         }
 
-        _expectedSha256 = expectedSha256;
+        _parsedSha256 = expectedSha256;
         args.UpdateInfo = new UpdateInfoEventArgs
                               {
                                   CurrentVersion = version.ToString(),
