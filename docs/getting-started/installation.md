@@ -44,7 +44,10 @@ msiexec /i DbClone-x.y.z.msi /qn
 
 DbClone checks for updates automatically on startup (after a 3-second delay). When a new version is available, a non-blocking banner appears at the top of the main window with **Update** and **What's new** buttons. Click **Update** to download and install, or dismiss the banner to continue working.
 
-Updates are applied in-place — no uninstall needed.
+Updates are applied in-place — no uninstall needed. If an update fails, the banner names the reported condition, such as a file in use, insufficient disk space, folder permissions or cancelled elevation. **Retry** uses a new download file; checksum verification is still required before the installer starts.
+
+!!! note "Updating an affected 1.1.1 installation"
+    Install the first corrected release manually from [GitHub Releases](https://github.com/AlexNek/DbClone/releases). The updater already installed with 1.1.1 cannot repair itself. After that one-time installation, use the update banner for subsequent releases.
 
 You can also check manually: click the **About** button (ⓘ icon) in the toolbar, then click **Check for Updates** in the About dialog.
 

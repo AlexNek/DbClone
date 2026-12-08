@@ -33,6 +33,27 @@ jobs:
         id: setup-env
         uses: ./.github/actions/setup-env
 
+      - name: Resolve installer version
+        id: installer-version
+        shell: pwsh
+        env:
+          GITVERSION_VERSION: ${{ steps.setup-env.outputs.version }}
+        run: |
+          $gitVersion = $env:GITVERSION_VERSION
+          $version = $gitVersion
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME -replace '^[vV]', ''
+            $tagVersion = [version]$version
+            $resolvedVersion = [version]$gitVersion
+            if ($tagVersion.Major -ne $resolvedVersion.Major -or
+                $tagVersion.Minor -ne $resolvedVersion.Minor -or
+                [Math]::Max(0, $tagVersion.Build) -ne $resolvedVersion.Build) {
+              throw "Release version mismatch: tag '$($env:GITHUB_REF_NAME)' gives '$version', GitVersion MajorMinorPatch is '$gitVersion'."
+            }
+          }
+          Write-Host "Installer version: $version; GitVersion MajorMinorPatch: $gitVersion"
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Test application and adapter suites
         run: |
           dotnet test tests/Application.Tests --no-restore -c Release --verbosity normal
@@ -47,7 +68,27 @@ jobs:
       - name: Build and upload installer
         uses: ./.github/actions/build-installer
         with:
-          version: ${{ steps.setup-env.outputs.version }}
+          version: ${{ steps.installer-version.outputs.version }}
+
+      - name: Validate installer artifact names
+        shell: pwsh
+        env:
+          INSTALLER_VERSION: ${{ steps.installer-version.outputs.version }}
+        run: |
+          $version = $env:INSTALLER_VERSION
+          $expectedNames = @("DbClone-Setup-$version.exe", "DbClone-$version.msi")
+          foreach ($name in $expectedNames) {
+            if (-not (Test-Path -LiteralPath (Join-Path "artifacts" $name) -PathType Leaf)) {
+              throw "Missing installer artifact for version '$version': $name"
+            }
+          }
+          $artifacts = @(Get-ChildItem -Path "artifacts/DbClone-Setup-*.exe", "artifacts/DbClone-*.msi" -File)
+          foreach ($artifact in $artifacts) {
+            if ($artifact.Name -cnotin $expectedNames) {
+              throw "Installer artifact '$($artifact.Name)' does not match release version '$version'. Expected: $($expectedNames -join ', ')"
+            }
+          }
+          Write-Host "Validated $($artifacts.Count) installer artifacts for version $version."
 
       - name: Write installer checksums
         shell: pwsh
