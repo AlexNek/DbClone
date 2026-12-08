@@ -17,7 +17,9 @@
          before this project builds. Handles full UI, silent /passive /quiet
          runs (app autoupdate) and ARP uninstall/repair actions. -->
     <BootstrapperApplication
-      SourceFile="..\DbClone.Installer.UI\bin\publish\DbClone.Installer.UI.exe" />
+      SourceFile="..\DbClone.Installer.UI\bin\publish\DbClone.Installer.UI.exe">
+      <?include ..\DbClone.Installer.UI\bin\BootstrapperApplicationPayloads.wxi ?>
+    </BootstrapperApplication>
 
     <!-- Detect existing Inno Setup installation by registry. Writes directly into
          InstallFolder so the Options page editbox and the MSI use the previous path.

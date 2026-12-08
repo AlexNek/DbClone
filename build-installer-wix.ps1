@@ -117,11 +117,35 @@ dotnet publish "$Root\installer\DbClone.Installer.UI\DbClone.Installer.UI.csproj
     -c Release `
     -r $Runtime `
     --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:PublishSingleFile=false `
     -p:PublishDir=bin/publish
 
 if ($LASTEXITCODE -ne 0) { throw "Installer UI publish failed" }
+
+$BaPublishDir = "$Root\installer\DbClone.Installer.UI\bin\publish"
+$BaExecutable = Get-Item -LiteralPath "$BaPublishDir\DbClone.Installer.UI.exe"
+$BaPayloads = @(Get-ChildItem -LiteralPath $BaPublishDir -File |
+    Where-Object { $_.Name -ne $BaExecutable.Name } | Sort-Object Name)
+# Keep the generated include outside the harvested folder, including on repeated builds.
+$BaPayloadInclude = "$Root\installer\DbClone.Installer.UI\bin\BootstrapperApplicationPayloads.wxi"
+$xmlSettings = [System.Xml.XmlWriterSettings]::new()
+$xmlSettings.Indent = $true
+$payloadWriter = [System.Xml.XmlWriter]::Create($BaPayloadInclude, $xmlSettings)
+try {
+    $payloadWriter.WriteStartDocument()
+    $payloadWriter.WriteStartElement("Include", "http://wixtoolset.org/schemas/v4/wxs")
+    foreach ($payload in $BaPayloads) {
+        $payloadWriter.WriteStartElement("Payload", "http://wixtoolset.org/schemas/v4/wxs")
+        $payloadWriter.WriteAttributeString("SourceFile", $payload.FullName)
+        $payloadWriter.WriteEndElement()
+    }
+    $payloadWriter.WriteEndElement()
+    $payloadWriter.WriteEndDocument()
+}
+finally {
+    $payloadWriter.Dispose()
+}
+Write-Host "BA payloads: $($BaPayloads.Count) top-level files plus $($BaExecutable.Name) ($($BaExecutable.Length) bytes)." -ForegroundColor Gray
 
 # --- Step 5: Build Bundle (bootstrapper) ---
 Write-Host "`n[5/5] Building Burn bundle..." -ForegroundColor Cyan
@@ -145,17 +169,16 @@ if (Test-Path $msiFile) {
     Write-Host "MSI created: artifacts\$MsiArtifactName" -ForegroundColor Green
 }
 else {
-    Write-Host "Warning: MSI not found in expected location. Check build output." -ForegroundColor Yellow
+    throw "MSI not found in expected location: $msiFile"
 }
 
-$bundleOutput = Get-ChildItem "$Root\installer\DbClone.Installer.Bundle\bin\Release" -Filter "DbClone-Setup-*.exe" -Recurse | Select-Object -First 1
+$bundleOutput = "$Root\installer\DbClone.Installer.Bundle\bin\Release\DbClone-Setup-$Version.exe"
 
-if ($bundleOutput) {
-    Copy-Item $bundleOutput.FullName "$Root\artifacts\$ArtifactName" -Force
+if (Test-Path -LiteralPath $bundleOutput -PathType Leaf) {
+    Copy-Item -LiteralPath $bundleOutput -Destination "$Root\artifacts\$ArtifactName" -Force
     (Get-Item "$Root\artifacts\$ArtifactName").LastWriteTime = Get-Date
     Write-Host "Installer created: artifacts\$ArtifactName" -ForegroundColor Green
 }
 else {
-    Write-Host "`nWarning: Bundle .exe not found in expected location. Check build output." -ForegroundColor Yellow
-    Write-Host "Looking in: $Root\installer\DbClone.Installer.Bundle\bin\Release\" -ForegroundColor Yellow
+    throw "Bundle not found in expected location: $bundleOutput"
 }

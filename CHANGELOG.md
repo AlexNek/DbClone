@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Release installers use the version named by their tag, including two-part tags, and update checks read the installed version without its build metadata.
+- The installer starts its bootstrapper from unpacked runtime files, removing the self-extraction delay that prevented it from connecting to the installation engine.
+- Update retries use a fresh download file, so a previous installer's locked file cannot block them; overlapping attempts are ignored and failed downloads are cleaned up without weakening checksum verification.
+- Failed updates distinguish files in use, insufficient disk space, folder permissions and cancelled elevation; antivirus is named only when Windows reports an antivirus error.
+
 ## [1.5.0] - 2026-11-25
 
 ### Added
