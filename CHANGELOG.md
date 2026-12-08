@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The installer starts its bootstrapper from unpacked runtime files, removing the self-extraction delay that prevented it from connecting to the installation engine.
 - Update retries use a fresh download file, so a previous installer's locked file cannot block them; overlapping attempts are ignored, and failed downloads or launches trigger best-effort cleanup while launched installers remain available and checksum verification stays enforced.
 - Failed updates distinguish files in use, insufficient disk space, folder permissions, permission denied when starting the installer and cancelled elevation; antivirus is named only when Windows reports an antivirus error.
+- A download that stops delivering data is abandoned after a minute without progress and reported as a failed download, so the attempt no longer stays at *Downloading* with every later attempt ignored; the installer can be downloaded again from the banner. Large installers on slow connections are still allowed to finish, because only a stall is bounded, not the total time.
+- An update check started while another check is still running no longer discards the installer checksum the running check read from the release, so an update whose release publishes no `.sha256` file beside it is still verified instead of being refused as unverifiable.
 
 ## [1.5.0] - 2026-12-07
 

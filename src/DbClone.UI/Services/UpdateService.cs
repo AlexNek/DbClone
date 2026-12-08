@@ -90,10 +90,12 @@ public sealed class UpdateService : IUpdateService
     private PendingInstall? _pendingInstall;
 
     /// <summary>
-    /// The SHA-256 stated by the feed being parsed, carried from the parse callback
-    /// to the completion callback that pairs it with the update it belongs to.
+    /// The update info object produced by the last parse together with the digest that same feed
+    /// stated for its installer. Paired by reference rather than kept in a shared digest field, so
+    /// a check started between a parse and its completion can neither clear nor replace the pair
+    /// belonging to the update that check is completing.
     /// </summary>
-    private string? _parsedSha256;
+    private ParsedFeed? _parsedFeed;
 
     private bool _reportErrors;
     private int _installInProgress;
@@ -105,6 +107,14 @@ public sealed class UpdateService : IUpdateService
     /// update's URL with another feed's digest.
     /// </summary>
     private sealed record PendingInstall(UpdateInfoEventArgs Args, string? ExpectedSha256);
+
+    /// <summary>
+    /// What one parse produced: the update info handed back to AutoUpdater.NET and the digest the
+    /// same feed stated for its installer, or null when the feed states none (an XML feed, or a
+    /// release whose asset carries no digest), leaving the sibling <c>.sha256</c> file as the only
+    /// source of verification.
+    /// </summary>
+    private sealed record ParsedFeed(UpdateInfoEventArgs Info, string? Sha256);
 
     public UpdateService(ILogger<UpdateService> logger, IConfiguration configuration)
     {
@@ -136,7 +146,6 @@ public sealed class UpdateService : IUpdateService
             _updateUrl);
 
         _reportErrors = reportErrors;
-        _parsedSha256 = null;
 
         AutoUpdater.InstalledVersion = GetInstalledVersion();
         AutoUpdater.HttpUserAgent = "DbClone-AutoUpdater";
@@ -298,39 +307,64 @@ public sealed class UpdateService : IUpdateService
         }
     }
 
+    /// <summary>
+    /// How long one download read may deliver nothing before the attempt is abandoned. It bounds a
+    /// stalled connection without limiting the total time a slow but progressing download needs, and
+    /// it ends the attempt instead of letting it hold the single-flight guard.
+    /// </summary>
+    private static readonly TimeSpan DownloadStallTimeout = TimeSpan.FromSeconds(60);
+
     private async Task DownloadToFileAsync(HttpClient http, string url, string target)
     {
-        using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        using var stall = new CancellationTokenSource();
+        var token = stall.Token;
+        stall.CancelAfter(DownloadStallTimeout);
 
-        var totalBytes = response.Content.Headers.ContentLength;
-        await using var contentStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-        await using var file = File.Create(target);
-
-        var buffer = new byte[81920];
-        long bytesRead = 0;
-        int lastReportedPercent = -1;
-        int read;
-
-        while ((read = await contentStream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        try
         {
-            await file.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
-            bytesRead += read;
+            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
 
-            if (totalBytes > 0)
+            var totalBytes = response.Content.Headers.ContentLength;
+            await using var contentStream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var file = File.Create(target);
+
+            var buffer = new byte[81920];
+            long bytesRead = 0;
+            int lastReportedPercent = -1;
+            int read;
+
+            while ((read = await contentStream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
             {
-                var percent = (int)(bytesRead * 100 / totalBytes.Value);
-                if (percent != lastReportedPercent)
+                // Every delivered byte restarts the window: the bound is on a connection that
+                // stopped delivering, not on how long the installer itself takes.
+                stall.CancelAfter(DownloadStallTimeout);
+                await file.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                bytesRead += read;
+
+                if (totalBytes > 0)
                 {
-                    lastReportedPercent = percent;
-                    InstallProgressChanged?.Invoke(
-                        this,
-                        new InstallProgressEventArgs(InstallProgressState.DownloadProgress, progressPercent: percent));
+                    var percent = (int)(bytesRead * 100 / totalBytes.Value);
+                    if (percent != lastReportedPercent)
+                    {
+                        lastReportedPercent = percent;
+                        InstallProgressChanged?.Invoke(
+                            this,
+                            new InstallProgressEventArgs(InstallProgressState.DownloadProgress, progressPercent: percent));
+                    }
                 }
             }
-        }
 
-        await file.FlushAsync().ConfigureAwait(false);
+            await file.FlushAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (stall.IsCancellationRequested)
+        {
+            // Cancellation must stop the read itself and let the existing cleanup, failure report
+            // and guard release run, so it surfaces as a download failure rather than as a hang.
+            throw new HttpRequestException(
+                "The installer download stopped making progress and was abandoned.",
+                ex);
+        }
     }
 
     private static async Task VerifyInstallerAsync(string target, string expected)
@@ -428,7 +462,7 @@ public sealed class UpdateService : IUpdateService
 
         if (args.IsUpdateAvailable)
         {
-            _pendingInstall = new PendingInstall(args, _parsedSha256);
+            _pendingInstall = new PendingInstall(args, DigestStatedByFeed(args));
             var version = Version.TryParse(args.CurrentVersion, out var v) ? v : null;
             LastCheck = new UpdateCheckResult(true, version, args.DownloadURL, args.ChangelogURL);
         }
@@ -446,6 +480,13 @@ public sealed class UpdateService : IUpdateService
             this,
             new UpdateCheckCompletedEventArgs(LastCheck, _reportErrors));
     }
+
+    /// <summary>
+    /// The installer digest the feed that produced <paramref name="args"/> stated for it, or null
+    /// when that feed stated none or the captured pair belongs to a different update.
+    /// </summary>
+    private string? DigestStatedByFeed(UpdateInfoEventArgs args) =>
+        _parsedFeed is { } parsed && ReferenceEquals(parsed.Info, args) ? parsed.Sha256 : null;
 
     /// <summary>
     /// Gets the installed version from GitVersion information.
@@ -501,9 +542,6 @@ public sealed class UpdateService : IUpdateService
         var doc = new XmlDocument();
         doc.LoadXml(data);
 
-        // An XML feed states no checksum; the sibling `.sha256` file is used instead.
-        _parsedSha256 = null;
-
         var versionText = doc.SelectSingleNode("//version")?.InnerText ?? "";
         var downloadUrl = doc.SelectSingleNode("//url")?.InnerText ?? "";
         var changelogUrl = doc.SelectSingleNode("//changelog")?.InnerText;
@@ -521,12 +559,16 @@ public sealed class UpdateService : IUpdateService
             return;
         }
 
-        args.UpdateInfo = new UpdateInfoEventArgs
-                              {
-                                  CurrentVersion = version.ToString(),
-                                  DownloadURL = downloadUrl,
-                                  ChangelogURL = changelogUrl
-                              };
+        var info = new UpdateInfoEventArgs
+                       {
+                           CurrentVersion = version.ToString(),
+                           DownloadURL = downloadUrl,
+                           ChangelogURL = changelogUrl
+                       };
+
+        // An XML feed states no checksum; the sibling `.sha256` file is used instead.
+        _parsedFeed = new ParsedFeed(info, null);
+        args.UpdateInfo = info;
 
         _logger.LogInformation(
             "Update info parsed (XML): version={Version}, url={Url}",
@@ -602,13 +644,17 @@ public sealed class UpdateService : IUpdateService
             return;
         }
 
-        _parsedSha256 = expectedSha256;
-        args.UpdateInfo = new UpdateInfoEventArgs
-                              {
-                                  CurrentVersion = version.ToString(),
-                                  DownloadURL = downloadUrl,
-                                  ChangelogURL = changelogUrl
-                              };
+        var info = new UpdateInfoEventArgs
+                       {
+                           CurrentVersion = version.ToString(),
+                           DownloadURL = downloadUrl,
+                           ChangelogURL = changelogUrl
+                       };
+
+        // The digest is captured with the update it belongs to, before the completion callback
+        // runs, so no later check can clear or replace it.
+        _parsedFeed = new ParsedFeed(info, expectedSha256);
+        args.UpdateInfo = info;
 
         _logger.LogInformation(
             "Update info parsed (JSON): version={Version}, url={Url}",
