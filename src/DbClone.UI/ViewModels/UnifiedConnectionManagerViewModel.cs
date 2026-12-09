@@ -659,16 +659,30 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         SelectedConnection = clone;
     }
 
-    /// <summary>Exports the selected connection using the user's default format.</summary>
+    /// <summary>
+    /// Exports the selected connection using the user's default format. A stored preference can name a
+    /// format this connection cannot use (an id from an older install, a removed plugin, a hand-edited
+    /// settings file), so it is honoured only when the connection supports it — the dialog filters the
+    /// same way, and the first supported format is the only answer that cannot throw.
+    /// </summary>
     private string ExportSelectedAsDefault()
     {
         var dbConnection = BuildDatabaseConnectionFromForm();
+        var supported = _exportService.GetSupportedFormats(dbConnection);
         var configured = _settingsService?.Load().DefaultClipboardFormatId;
-        var formatId = string.IsNullOrWhiteSpace(configured)
-                           ? _connectionStringService.GetDefaultFormatId(FormConnectionType)
-                           : configured;
+        var engineDefault = _connectionStringService.GetDefaultFormatId(FormConnectionType);
+
+        var formatId =
+            supported.FirstOrDefault(f => MatchesFormatId(f.Id, configured))?.Id
+            ?? supported.FirstOrDefault(f => MatchesFormatId(f.Id, engineDefault))?.Id
+            ?? supported.FirstOrDefault()?.Id
+            ?? throw new InvalidOperationException("No connection-text format is installed for this connection.");
+
         return _exportService.Export(dbConnection, formatId);
     }
+
+    private static bool MatchesFormatId(string id, string? candidate) =>
+        !string.IsNullOrWhiteSpace(candidate) && string.Equals(id, candidate, StringComparison.OrdinalIgnoreCase);
 
     [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void ExportToClipboard()
