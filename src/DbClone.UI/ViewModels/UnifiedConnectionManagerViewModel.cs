@@ -189,8 +189,8 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     // ── Static data ─────────────────────────────────────────────────────────────
 
-    /// <summary>The TLS choices the active engine offers, supplied by its adapter.</summary>
-    public IReadOnlyList<string> SslModeValues { get; }
+    /// <summary>The TLS choices the engine that hosts the form's platform offers, supplied by its adapter.</summary>
+    public IReadOnlyList<string> SslModeValues { get; private set; }
 
     public UnifiedConnectionManagerViewModel(
         IConnectionStore connectionStore,
@@ -218,11 +218,13 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         _platformService = platformService;
         _files = files ?? FileService.Instance;
 
-        SslModeValues = connectionStringService.SecurityOptions;
-
         // Populate the connection type dropdown from .platform files
         ConnectionTypeValues = _platformService.GetAllPlatforms();
         var defaultPlatformId = ConnectionTypeValues.FirstOrDefault()?.Id;
+
+        // The TLS choices belong to the engine that hosts the form's platform, so the list follows
+        // the platform selection rather than "the" engine — with no engine it is empty.
+        SslModeValues = connectionStringService.GetSecurityOptions(defaultPlatformId);
 
         // Initialize tab: explicit navigation requests take priority over
         // session memory — editing a connection must always land on the
@@ -543,7 +545,9 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
     /// </summary>
     private DatabaseConnection BuildDatabaseConnectionFromForm()
     {
-        var sslMode = _connectionStringService.ToSslMode(FormSslMode);
+        // The export is written for the engine that hosts the form's platform; naming it here is what
+        // lets the export work when several engines are installed.
+        var sslMode = _connectionStringService.ToSslMode(FormSslMode, FormConnectionType);
 
         if (!int.TryParse(FormPort, out var port) || port <= 0)
             port = _platformService.GetConnectionDefaults(FormConnectionType).Port;
@@ -551,7 +555,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         return new DatabaseConnection
                    {
                        Name = FormName.Trim(),
-                       Provider = _connectionStringService.Dialect,
+                       Provider = _connectionStringService.GetDialect(FormConnectionType),
                        Host = FormHost.Trim(),
                        Port = port,
                        Database = FormDatabaseName.Trim(),
@@ -661,12 +665,12 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         var dbConnection = BuildDatabaseConnectionFromForm();
         var configured = _settingsService?.Load().DefaultClipboardFormatId;
         var formatId = string.IsNullOrWhiteSpace(configured)
-                           ? _connectionStringService.DefaultFormatId
+                           ? _connectionStringService.GetDefaultFormatId(FormConnectionType)
                            : configured;
         return _exportService.Export(dbConnection, formatId);
     }
 
-    [RelayCommand(CanExecute = nameof(CanExportConnection))]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void ExportToClipboard()
     {
         if (SelectedConnection is null) return;
@@ -688,7 +692,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         public string SourceConnectionId { get; set; } = string.Empty;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void ImportFromClipboard()
     {
         ImportFromText(System.Windows.Clipboard.GetText());
@@ -723,6 +727,10 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         _formConnectionType = c.ConnectionType;
 #pragma warning restore MVVMTK0034
         OnPropertyChanged(nameof(FormConnectionType));
+
+        // The TLS choices follow the platform the form now shows, not the one it was built with.
+        SslModeValues = _connectionStringService.GetSecurityOptions(FormConnectionType);
+        OnPropertyChanged(nameof(SslModeValues));
 
         // Now safely set Port and SslMode without being overwritten.
         FormPort = c.Port;
@@ -843,6 +851,10 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     partial void OnFormConnectionTypeChanged(string? value)
     {
+        // The TLS list follows the platform: another platform may belong to another engine.
+        SslModeValues = _connectionStringService.GetSecurityOptions(value);
+        OnPropertyChanged(nameof(SslModeValues));
+
         // Unconditionally overwrite Port and SslMode per requirements 4.3
         var defaults = _platformService.GetConnectionDefaults(value);
         FormPort = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;
@@ -900,13 +912,14 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Whether a connection string can be exported. Writing one is the syntax role's work and there
-    /// is no syntax without an installed engine, so all three export entries share this gate. Every
-    /// other command that touches a connection works without one.
+    /// Whether connection text can be exchanged. Reading or writing one is the syntax role's work
+    /// and there is no syntax without an installed engine, so all three export entries and all
+    /// three import entries share this gate. Every other command that touches a saved connection
+    /// works without one.
     /// </summary>
-    public bool CanExportConnection => _platformService.HasInstalledEngine;
+    public bool CanUseConnectionText => _platformService.HasInstalledEngine;
 
-    [RelayCommand(CanExecute = nameof(CanExportConnection))]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void OpenExportDialog()
     {
         if (SelectedConnection is null) return;
@@ -939,7 +952,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     // ── Import / Export commands ──────────────────────────────────────────────
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void OpenImportDialog()
     {
         var vm = new ImportConnectionViewModel(_importService);

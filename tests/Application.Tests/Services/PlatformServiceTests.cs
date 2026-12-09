@@ -43,8 +43,9 @@ public sealed class PlatformServiceTests
     [Fact]
     public void WithOneEngine_ItsDefaultsArePassedThroughUnchanged()
     {
-        // Arrange
-        var expected = new PlatformDefaults(Port: 5432, SslMode: "Prefer", Username: "postgres");
+        // Arrange — invented values, so the fact proves they pass through and names no engine's own
+        // port, TLS identifier or username.
+        var expected = new PlatformDefaults(Port: 1234, SslMode: "test-tls", Username: "test_user");
         var platform = Substitute.For<IPlatformResolver>();
         platform.GetConnectionDefaults(Arg.Any<string>(), Arg.Any<string?>()).Returns(expected);
 
@@ -61,6 +62,56 @@ public sealed class PlatformServiceTests
         // Assert
         service.HasInstalledEngine.Should().BeTrue();
         defaults.Should().Be(expected);
+    }
+
+    [Fact]
+    public void WithTwoEngines_APlatformIdIsAnsweredByTheAdapterThatHostsIt()
+    {
+        // Arrange
+        var expected = new PlatformDefaults(Port: 1433, SslMode: "test-tls", Username: "test_user");
+
+        var firstPlatform = Substitute.For<IPlatformResolver>();
+        var first = Adapter("testdialect-a", firstPlatform);
+
+        var secondPlatform = Substitute.For<IPlatformResolver>();
+        secondPlatform.GetConnectionDefaults("testdialect-b", "test-platform-b").Returns(expected);
+        var second = Adapter("testdialect-b", secondPlatform);
+
+        var catalog = CatalogWith(first, second);
+        catalog.FindPlatformOwner("test-platform-b").Returns(second);
+
+        var service = new PlatformService(catalog);
+
+        // Act
+        var defaults = service.GetConnectionDefaults("test-platform-b");
+
+        // Assert — the hosting engine answers, not the first installed one
+        service.HasInstalledEngine.Should().BeTrue();
+        defaults.Should().Be(expected);
+        firstPlatform.DidNotReceive().GetConnectionDefaults(Arg.Any<string>(), Arg.Any<string?>());
+    }
+
+    [Fact]
+    public void WithTwoEngines_AndNoPlatformNamed_TheDefaultsAreNeutral()
+    {
+        // Arrange — the form has nothing to name an engine by, so the boxes stay empty
+        var service = new PlatformService(CatalogWith(
+            Adapter("testdialect-a", Substitute.For<IPlatformResolver>()),
+            Adapter("testdialect-b", Substitute.For<IPlatformResolver>())));
+
+        // Act
+        var defaults = service.GetConnectionDefaults(null);
+
+        // Assert
+        defaults.Should().Be(new PlatformDefaults(Port: 0, SslMode: string.Empty, Username: string.Empty));
+    }
+
+    private static IDatabaseAdapter Adapter(string dialect, IPlatformResolver platform)
+    {
+        var adapter = Substitute.For<IDatabaseAdapter>();
+        adapter.Info.Returns(new AdapterInfo("org.test.adapter", dialect, "*", "1.0.0"));
+        adapter.Platform.Returns(platform);
+        return adapter;
     }
 
     private static IAdapterCatalog CatalogWith(params IDatabaseAdapter[] adapters)

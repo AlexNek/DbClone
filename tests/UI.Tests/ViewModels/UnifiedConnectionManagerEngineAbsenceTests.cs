@@ -11,8 +11,8 @@ namespace UI.Tests.ViewModels;
 
 /// <summary>
 /// The connection manager without an engine: the form still opens, a saved connection can still be
-/// selected, edited, deleted, imported and tested, and only the entries that write a connection
-/// string are unavailable — because nothing can write text no engine can read.
+/// selected, edited, deleted and tested, and only the entries that read or write connection text are
+/// unavailable — because no syntax can read text no engine can use.
 /// </summary>
 public class UnifiedConnectionManagerEngineAbsenceTests
 {
@@ -27,27 +27,31 @@ public class UnifiedConnectionManagerEngineAbsenceTests
     }
 
     [Fact]
-    public void WithNoEngine_TheExportEntriesAreUnavailable()
+    public void WithNoEngine_TheConnectionTextEntriesAreUnavailable()
     {
         // Arrange
         var vm = CreateViewModel(TestPlatformResolver.CreateWithoutEngine());
 
         // Act / Assert
-        vm.CanExportConnection.Should().BeFalse();
+        vm.CanUseConnectionText.Should().BeFalse();
         vm.OpenExportDialogCommand.CanExecute(null).Should().BeFalse();
         vm.ExportToClipboardCommand.CanExecute(null).Should().BeFalse();
+        vm.OpenImportDialogCommand.CanExecute(null).Should().BeFalse();
+        vm.ImportFromClipboardCommand.CanExecute(null).Should().BeFalse();
     }
 
     [Fact]
-    public void WithAnEngine_TheExportEntriesAreAvailable()
+    public void WithAnEngine_TheConnectionTextEntriesAreAvailable()
     {
         // Arrange
         var vm = CreateViewModel(TestPlatformResolver.Create());
 
         // Act / Assert
-        vm.CanExportConnection.Should().BeTrue();
+        vm.CanUseConnectionText.Should().BeTrue();
         vm.OpenExportDialogCommand.CanExecute(null).Should().BeTrue();
         vm.ExportToClipboardCommand.CanExecute(null).Should().BeTrue();
+        vm.OpenImportDialogCommand.CanExecute(null).Should().BeTrue();
+        vm.ImportFromClipboardCommand.CanExecute(null).Should().BeTrue();
     }
 
     private static UnifiedConnectionManagerViewModel CreateViewModel(IPlatformService platformService) =>

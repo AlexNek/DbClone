@@ -79,8 +79,8 @@ public sealed partial class ConnectionViewModel : ObservableObject
     /// </summary>
     public TableOverviewPanelViewModel? TableOverview { get; set; }
 
-    /// <summary>The TLS choices the active engine offers, supplied by its adapter.</summary>
-    public IReadOnlyList<string> SslModeValues { get; }
+    /// <summary>The TLS choices the engine that hosts the selected platform offers, supplied by its adapter.</summary>
+    public IReadOnlyList<string> SslModeValues { get; private set; }
 
     public string Summary =>
         string.IsNullOrEmpty(DatabaseName)
@@ -97,7 +97,7 @@ public sealed partial class ConnectionViewModel : ObservableObject
         _platformService = platformService;
         ConnectionTypeValues = platformService.GetAllPlatforms();
         _connectionType = ConnectionTypeValues.FirstOrDefault()?.Id;
-        SslModeValues = connectionStringService.SecurityOptions;
+        SslModeValues = connectionStringService.GetSecurityOptions(_connectionType);
 
         // A brand-new (unsaved) connection starts from the active engine's platform defaults,
         // never from an engine value written in the UI. No engine installed means no default port
@@ -116,8 +116,8 @@ public sealed partial class ConnectionViewModel : ObservableObject
             DatabaseName,
             Username,
             Password,
-            _connectionStringService.ToSslMode(SslMode));
-        return _connectionStringService.BuildKeyValue(fields);
+            _connectionStringService.ToSslMode(SslMode, ConnectionType));
+        return _connectionStringService.BuildKeyValue(fields, ConnectionType);
     }
 
     public void RefreshSavedConnections(IEnumerable<SavedConnection> connections)
@@ -170,6 +170,10 @@ public sealed partial class ConnectionViewModel : ObservableObject
 
     partial void OnConnectionTypeChanged(string? value)
     {
+        // The TLS list follows the platform: another platform may belong to another engine.
+        SslModeValues = _connectionStringService.GetSecurityOptions(value);
+        OnPropertyChanged(nameof(SslModeValues));
+
         var defaults = _platformService.GetConnectionDefaults(value);
         SslMode = defaults.SslMode;
         Port = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;

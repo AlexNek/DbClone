@@ -43,20 +43,18 @@ public sealed class PlatformService : IPlatformService
         // A platform id belongs to exactly one adapter (the catalog refuses a duplicate); ask it.
         if (!string.IsNullOrWhiteSpace(platformId))
         {
-            var owner = _catalog.All.FirstOrDefault(adapter =>
-                adapter.Platform.GetAllPlatforms(adapter.Info.Dialect)
-                    .Any(entry => string.Equals(entry.Id, platformId, StringComparison.OrdinalIgnoreCase)));
+            var owner = _catalog.FindPlatformOwner(platformId);
             if (owner is not null)
                 return owner.Platform.GetConnectionDefaults(owner.Info.Dialect, platformId);
         }
 
-        // With no engine installed there is no base engine to ask; the defaults are neutral so the
-        // connection forms open with empty boxes instead of a port no engine listens on.
-        if (!HasInstalledEngine)
+        // With no engine installed — or several and none named by the form — there is no base engine
+        // to ask; the defaults are neutral so the connection forms open with empty boxes instead of
+        // a port no engine listens on, and a start does not depend on the platform list being non-empty.
+        if (!_catalog.TryResolve(null, out var baseAdapter))
             return new PlatformDefaults(0, string.Empty, string.Empty);
 
         // A blank id, or one no adapter claims, falls back to the base engine of the installed adapter.
-        var baseAdapter = _catalog.Resolve(null);
         return baseAdapter.Platform.GetConnectionDefaults(baseAdapter.Info.Dialect, platformId);
     }
 }
