@@ -102,6 +102,11 @@ dotnet publish "$Root\src\DbClone.UI\DbClone.UI.csproj" `
 
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
+# The publish folder is what the MSI harvests; it must carry the database engine, or the installer
+# produces an application that starts with no engine available.
+& "$Root\installer\verify-installer-payload.ps1" -PublishDir "$Root\src\DbClone.UI\bin\publish"
+if ($LASTEXITCODE -ne 0) { throw "The publish folder carries no database engine; the MSI would install without one" }
+
 # --- Step 3: Build MSI ---
 Write-Host "`n[3/5] Building MSI package..." -ForegroundColor Cyan
 dotnet build "$Root\installer\DbClone.Installer.Msi\DbClone.Installer.Msi.wixproj" `
@@ -110,6 +115,11 @@ dotnet build "$Root\installer\DbClone.Installer.Msi\DbClone.Installer.Msi.wixpro
     -p:InstallerPlatform=$MsiPlatform
 
 if ($LASTEXITCODE -ne 0) { throw "MSI build failed" }
+
+# The MSI is the artifact that installs; checking the folder above is not enough, the harvested
+# tables are what the user receives.
+& "$Root\installer\verify-installer-payload.ps1" -MsiPath "$Root\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi"
+if ($LASTEXITCODE -ne 0) { throw "The built MSI carries no database engine" }
 
 # --- Step 4: Publish Installer UI (self-contained single-file) ---
 Write-Host "`n[4/5] Publishing Installer UI..." -ForegroundColor Cyan
