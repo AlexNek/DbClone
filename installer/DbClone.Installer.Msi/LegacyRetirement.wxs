@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Fragment>
+    <!-- Helper started by the RetireLegacyRegistrations custom action (Bug 04).
+         It is an installed file rather than an inline command because the
+         CustomAction table's Target column holds 255 characters (ICE03) - the
+         script and its bounded wait do not fit in a custom action command line.
+         It is removed with the product like any other installed file. -->
+    <ComponentGroup Id="LegacyRetirement" Directory="INSTALLFOLDER">
+      <Component Id="LegacyRetirementScript">
+        <File Id="LegacyRetirementScript" Source="retire-legacy.ps1" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>
