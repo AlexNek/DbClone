@@ -57,19 +57,50 @@
     </Content>
   </ItemGroup>
 
+  <!-- The plugin folder's dialect name, spelled once: the build step publishes the adapter into
+       plugins\<dialect> and the publish step copies that folder into the packaged output. -->
+  <PropertyGroup>
+    <_AdapterDialect>postgresql</_AdapterDialect>
+  </PropertyGroup>
+
   <!-- Publish each engine project into the application output's plugins\<dialect> folder so the
        catalog can discover and load it at runtime. Runs after a plain Build (dev runs find the
-       engine) and after Publish (the installer harvests the same folder). The engine is published
-       from its own project, never copied from the UI's compile output. The folder is emptied first:
-       dotnet publish never deletes, so without this a file the engine dropped — an old stage, an
-       assembly renamed between versions — stayed in the plugin folder the catalog scans. -->
+       engine) and after Publish, where PublishAdaptersToPublishDir copies the folder it produced.
+       The engine is published from its own project, never copied from the UI's compile output. The
+       folder is emptied first: dotnet publish never deletes, so without this a file the engine
+       dropped — an old stage, an assembly renamed between versions — stayed in the plugin folder
+       the catalog scans. -->
   <Target Name="PublishAdapters" AfterTargets="Build;Publish">
     <PropertyGroup>
-      <_PluginsOut>$(TargetDir)plugins\postgresql</_PluginsOut>
+      <_AdapterBuildDir>$(TargetDir)plugins\$(_AdapterDialect)</_AdapterBuildDir>
     </PropertyGroup>
-    <RemoveDir Directories="$(_PluginsOut)" Condition="'$(DesignTimeBuild)' != 'true'" />
-    <Exec Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\..\DbAdapter.PostgreSql\DbAdapter.PostgreSql.csproj&quot; -c $(Configuration) -o &quot;$(_PluginsOut)&quot; --nologo -v q"
+    <RemoveDir Directories="$(_AdapterBuildDir)" Condition="'$(DesignTimeBuild)' != 'true'" />
+    <Exec Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\..\DbAdapter.PostgreSql\DbAdapter.PostgreSql.csproj&quot; -c $(Configuration) -o &quot;$(_AdapterBuildDir)&quot; --nologo -v q"
           Condition="'$(DesignTimeBuild)' != 'true'" />
+  </Target>
+
+  <!-- The packaged application is the publish directory, never the RID build directory the same
+       publish also writes. Copy the plugin folder the build step produced into $(PublishDir), so the
+       WiX harvest (installer\DbClone.Installer.Msi\Components.wxs, $(var.PublishDir)\**) carries the
+       engine. The folder is emptied first for the same reason the build step empties its own: a file
+       the adapter dropped must not survive in a shipped folder. A publish that cannot carry an engine
+       fails here, with the folder named, instead of succeeding around an empty catalog. -->
+  <Target Name="PublishAdaptersToPublishDir" AfterTargets="Publish" DependsOnTargets="PublishAdapters"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_AdapterPublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))plugins\$(_AdapterDialect)</_AdapterPublishDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_AdapterPluginFiles Include="$(_AdapterBuildDir)\**\*" />
+      <_AdapterPluginDlls Include="$(_AdapterBuildDir)\**\*.dll" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(_AdapterBuildDir)')"
+           Text="No plugin folder was produced at '$(_AdapterBuildDir)', so the publish would carry no database engine." />
+    <Error Condition="'@(_AdapterPluginDlls)' == ''"
+           Text="The plugin folder '$(_AdapterBuildDir)' holds no assembly, so the publish would carry no database engine." />
+    <RemoveDir Directories="$(_AdapterPublishDir)" />
+    <Copy SourceFiles="@(_AdapterPluginFiles)"
+          DestinationFiles="@(_AdapterPluginFiles->'$(_AdapterPublishDir)\%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>
 
 </Project>
