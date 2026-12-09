@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!--## [1.5.2] - 2026-12-09-->
+
 ### Fixed
 - The installer carries the database engine: the PostgreSQL adapter is installed into the application's `plugins` folder, so a fresh install has an engine available instead of starting with none. Installer builds verify both the publish folder they package and the built package's own file table, and stop with the reason, so an installer without an engine cannot be produced again.
 - DbClone starts when no database engine is installed: the main window opens with a banner saying what is unavailable, the operations that need an engine (Copy, Compare, Store, Restore and the live relationship views) are disabled with their shortcuts, and a new connection form starts with an empty port instead of the application closing with a crash dialog. Saved connections, groups, settings, logs and the stored-catalogue relationship view keep working, and so do the connection manager's *Export All* and *Import All* backup files; only exchanging a single connection's text — the *Export* and *Import* entries — is disabled, because reading or writing a connection string needs an installed engine.
