@@ -50,6 +50,26 @@ public class OperationContextTests
         ctx.Destination.Label.Should().Be("Destination");
     }
 
+    [Fact]
+    public void HasEngine_DefaultsToTrue_SoExistingCallersNeedNoEngineKnowledge()
+    {
+        var ctx = CreateContext();
+
+        ctx.HasEngine.Should().BeTrue();
+    }
+
+    [Fact]
+    public void HasEngine_IsFalseWhenTheCatalogFoundNoEngine()
+    {
+        var ctx = new OperationContext(
+            CreateContext().Source,
+            CreateContext().Destination,
+            hasEngine: false);
+
+        ctx.HasEngine.Should().BeFalse();
+        ctx.IsBusy.Should().BeFalse();
+    }
+
     private static OperationContext CreateContext()
     {
         var connectionStringService = Substitute.For<IConnectionTextService>();

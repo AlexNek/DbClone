@@ -121,11 +121,13 @@
                                 <MenuItem Header="Export" Command="{Binding OpenExportDialogCommand}"
                                           Icon="{ui:SymbolIcon ArrowUpload24}"/>
                                 <MenuItem Header="Export to File…" Click="ExportToFile_Click"
+                                          IsEnabled="{Binding CanUseConnectionText}"
                                           Icon="{ui:SymbolIcon Save24}"/>
                                 <MenuItem Header="Export to Clipboard" Command="{Binding ExportToClipboardCommand}"
                                           Icon="{ui:SymbolIcon ClipboardArrowRight24}"/>
                                 <Separator/>
                                 <MenuItem Header="Import from File…" Click="ImportFromFile_Click"
+                                          IsEnabled="{Binding CanUseConnectionText}"
                                           Icon="{ui:SymbolIcon FolderOpen24}"/>
                                 <MenuItem Header="Import from Clipboard" Command="{Binding ImportFromClipboardCommand}"
                                           Icon="{ui:SymbolIcon ClipboardPaste24}"/>

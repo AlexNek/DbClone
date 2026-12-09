@@ -48,6 +48,11 @@ public sealed class StubPluginCatalogTests : IDisposable
         catalog.Find("STUBDIALECT").Should().BeSameAs(adapter); // selection is case-insensitive
         catalog.Find("no-such-engine").Should().BeNull();
 
+        // Assert — the platform id a connection selects names the adapter that hosts it; an id no
+        // installed adapter claims names none.
+        catalog.FindPlatformOwner("STUBHOSTED").Should().BeSameAs(adapter);
+        catalog.FindPlatformOwner("no-such-platform").Should().BeNull();
+
         // Assert — single type identity: the loaded type came from a different assembly yet
         // implements the host's IDatabaseAdapter (a duplicate context type would fail this cast).
         adapter.Should().BeAssignableTo<IDatabaseAdapter>();

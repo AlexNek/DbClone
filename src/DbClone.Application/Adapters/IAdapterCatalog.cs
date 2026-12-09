@@ -21,6 +21,13 @@ public interface IAdapterCatalog
     IDatabaseAdapter? Find(string dialect);
 
     /// <summary>
+    /// The adapter that hosts <paramref name="platformId"/> — the value a connection selects its
+    /// engine's platform by. The catalog refuses two adapters declaring one platform id, so at most
+    /// one adapter answers; <see langword="null"/> when no installed adapter hosts it.
+    /// </summary>
+    IDatabaseAdapter? FindPlatformOwner(string platformId);
+
+    /// <summary>
     /// The union of every adapter's connection-text formats, ordered by detection priority then id,
     /// so pasted text of any installed engine is recognised without the caller naming one.
     /// </summary>

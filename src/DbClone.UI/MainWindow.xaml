@@ -71,6 +71,16 @@
 
         <!--  ===== NOTIFICATION BANNER (shows active workflow's messages; StoreRestore takes priority when running) =====  -->
         <StackPanel Grid.Row="2">
+            <!--  Missing-engine banner: the state the window names instead of closing. Bound to the
+                  window's own DataContext, not to a workflow state.  -->
+            <ui:InfoBar
+                Margin="8,4,8,0"
+                IsClosable="False"
+                IsOpen="{Binding IsEngineMissing, Mode=OneWay}"
+                Severity="Error"
+                Title="No database engine is installed"
+                Message="Copy, Compare, Store, Restore and the live relationship views are unavailable. Saved connections, settings, logs and the stored-catalogue relationship view keep working." />
+
             <ui:InfoBar
                 Margin="8,4,8,0"
                 IsClosable="True"

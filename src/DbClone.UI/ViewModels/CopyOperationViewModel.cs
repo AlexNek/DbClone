@@ -71,7 +71,8 @@ public sealed partial class CopyOperationViewModel : ObservableObject, IWorkflow
     [ObservableProperty]
     private string _transferSpeed = "\u2014";
 
-    public bool CanStartCopy => !_ctx.IsBusy;
+    /// <summary>Copy needs a destination engine, and nothing else may run at the same time.</summary>
+    public bool CanStartCopy => !_ctx.IsBusy && _ctx.HasEngine;
 
     /// <summary>Always true for copy — shows Speed/ETA in ProgressView.</summary>
     public bool IsDataTransferStatsVisible => true;

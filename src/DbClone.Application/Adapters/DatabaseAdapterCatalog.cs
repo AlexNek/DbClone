@@ -22,6 +22,8 @@ public sealed class DatabaseAdapterCatalog : IAdapterCatalog
 
     private readonly IReadOnlyDictionary<string, IDatabaseAdapter> _byDialect;
 
+    private readonly IReadOnlyDictionary<string, IDatabaseAdapter> _byPlatform;
+
     /// <param name="pluginDirectory">The folder holding one subfolder per engine (typically <c>AppContext.BaseDirectory/plugins</c>).</param>
     /// <param name="loggerFactory">Logger factory the catalog warns through, and that is handed to every adapter.</param>
     public DatabaseAdapterCatalog(string pluginDirectory, ILoggerFactory loggerFactory)
@@ -38,6 +40,21 @@ public sealed class DatabaseAdapterCatalog : IAdapterCatalog
             entry => entry.Dialect,
             entry => entry.Adapter,
             StringComparer.OrdinalIgnoreCase);
+
+        // Cross-folder duplicates were rejected above; a platform id repeated inside one adapter's own
+        // list keeps its first owner here rather than failing construction — this catalog never turns a
+        // malformed plugin into a failed startup.
+        var byPlatform = new Dictionary<string, IDatabaseAdapter>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in accepted)
+        {
+            foreach (var platform in entry.Platforms)
+            {
+                if (!string.IsNullOrWhiteSpace(platform.Id))
+                    byPlatform.TryAdd(platform.Id, entry.Adapter);
+            }
+        }
+
+        _byPlatform = byPlatform;
 
         if (All.Count == 0)
             _logger.LogError("No database adapters were loaded from '{Directory}'. Database operations are unavailable until a plugin is installed.", pluginDirectory);
@@ -67,6 +84,10 @@ public sealed class DatabaseAdapterCatalog : IAdapterCatalog
     /// <inheritdoc />
     public IDatabaseAdapter? Find(string dialect) =>
         dialect is not null && _byDialect.TryGetValue(dialect, out var adapter) ? adapter : null;
+
+    /// <inheritdoc />
+    public IDatabaseAdapter? FindPlatformOwner(string platformId) =>
+        platformId is not null && _byPlatform.TryGetValue(platformId, out var adapter) ? adapter : null;
 
     /// <summary>
     /// Scans <paramref name="pluginDirectory"/> and returns one entry per folder that produced an

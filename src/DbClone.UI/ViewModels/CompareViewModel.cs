@@ -307,7 +307,8 @@ public sealed partial class CompareViewModel : ObservableObject, IWorkflowViewMo
         return string.Join(", ", groups);
     }
 
-    private bool CanStartCompare() => !_ctx.IsBusy;
+    /// <summary>Compare needs an engine, and nothing else may run at the same time.</summary>
+    public bool CanStartCompare() => !_ctx.IsBusy && _ctx.HasEngine;
 
     [RelayCommand]
     private void ClearCompareResults()

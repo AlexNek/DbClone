@@ -189,8 +189,8 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     // ── Static data ─────────────────────────────────────────────────────────────
 
-    /// <summary>The TLS choices the active engine offers, supplied by its adapter.</summary>
-    public IReadOnlyList<string> SslModeValues { get; }
+    /// <summary>The TLS choices the engine that hosts the form's platform offers, supplied by its adapter.</summary>
+    public IReadOnlyList<string> SslModeValues { get; private set; }
 
     public UnifiedConnectionManagerViewModel(
         IConnectionStore connectionStore,
@@ -218,11 +218,13 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         _platformService = platformService;
         _files = files ?? FileService.Instance;
 
-        SslModeValues = connectionStringService.SecurityOptions;
-
         // Populate the connection type dropdown from .platform files
         ConnectionTypeValues = _platformService.GetAllPlatforms();
         var defaultPlatformId = ConnectionTypeValues.FirstOrDefault()?.Id;
+
+        // The TLS choices belong to the engine that hosts the form's platform, so the list follows
+        // the platform selection rather than "the" engine — with no engine it is empty.
+        SslModeValues = connectionStringService.GetSecurityOptions(defaultPlatformId);
 
         // Initialize tab: explicit navigation requests take priority over
         // session memory — editing a connection must always land on the
@@ -235,10 +237,11 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
             _selectedTabIndex = initialTab == 0 ? s_lastTabIndex : initialTab;
 
         // Set default form values from the active engine's platform defaults, never an
-        // engine value written in the UI.
+        // engine value written in the UI. No engine installed means no default port (0),
+        // which an empty box states honestly.
         var connectionDefaults = _platformService.GetConnectionDefaults(defaultPlatformId);
         _formHost = "localhost";
-        _formPort = connectionDefaults.Port.ToString();
+        _formPort = connectionDefaults.Port > 0 ? connectionDefaults.Port.ToString() : string.Empty;
         _formUsername = connectionDefaults.Username;
         _formPassword = string.Empty;
         _formSslMode = connectionDefaults.SslMode;
@@ -542,7 +545,9 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
     /// </summary>
     private DatabaseConnection BuildDatabaseConnectionFromForm()
     {
-        var sslMode = _connectionStringService.ToSslMode(FormSslMode);
+        // The export is written for the engine that hosts the form's platform; naming it here is what
+        // lets the export work when several engines are installed.
+        var sslMode = _connectionStringService.ToSslMode(FormSslMode, FormConnectionType);
 
         if (!int.TryParse(FormPort, out var port) || port <= 0)
             port = _platformService.GetConnectionDefaults(FormConnectionType).Port;
@@ -550,7 +555,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         return new DatabaseConnection
                    {
                        Name = FormName.Trim(),
-                       Provider = _connectionStringService.Dialect,
+                       Provider = _connectionStringService.GetDialect(FormConnectionType),
                        Host = FormHost.Trim(),
                        Port = port,
                        Database = FormDatabaseName.Trim(),
@@ -654,18 +659,32 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         SelectedConnection = clone;
     }
 
-    /// <summary>Exports the selected connection using the user's default format.</summary>
+    /// <summary>
+    /// Exports the selected connection using the user's default format. A stored preference can name a
+    /// format this connection cannot use (an id from an older install, a removed plugin, a hand-edited
+    /// settings file), so it is honoured only when the connection supports it — the dialog filters the
+    /// same way, and the first supported format is the only answer that cannot throw.
+    /// </summary>
     private string ExportSelectedAsDefault()
     {
         var dbConnection = BuildDatabaseConnectionFromForm();
+        var supported = _exportService.GetSupportedFormats(dbConnection);
         var configured = _settingsService?.Load().DefaultClipboardFormatId;
-        var formatId = string.IsNullOrWhiteSpace(configured)
-                           ? _connectionStringService.DefaultFormatId
-                           : configured;
+        var engineDefault = _connectionStringService.GetDefaultFormatId(FormConnectionType);
+
+        var formatId =
+            supported.FirstOrDefault(f => MatchesFormatId(f.Id, configured))?.Id
+            ?? supported.FirstOrDefault(f => MatchesFormatId(f.Id, engineDefault))?.Id
+            ?? supported.FirstOrDefault()?.Id
+            ?? throw new InvalidOperationException("No connection-text format is installed for this connection.");
+
         return _exportService.Export(dbConnection, formatId);
     }
 
-    [RelayCommand]
+    private static bool MatchesFormatId(string id, string? candidate) =>
+        !string.IsNullOrWhiteSpace(candidate) && string.Equals(id, candidate, StringComparison.OrdinalIgnoreCase);
+
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void ExportToClipboard()
     {
         if (SelectedConnection is null) return;
@@ -687,7 +706,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         public string SourceConnectionId { get; set; } = string.Empty;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void ImportFromClipboard()
     {
         ImportFromText(System.Windows.Clipboard.GetText());
@@ -722,6 +741,10 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         _formConnectionType = c.ConnectionType;
 #pragma warning restore MVVMTK0034
         OnPropertyChanged(nameof(FormConnectionType));
+
+        // The TLS choices follow the platform the form now shows, not the one it was built with.
+        SslModeValues = _connectionStringService.GetSecurityOptions(FormConnectionType);
+        OnPropertyChanged(nameof(SslModeValues));
 
         // Now safely set Port and SslMode without being overwritten.
         FormPort = c.Port;
@@ -786,7 +809,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         FormName = string.Empty;
         FormHost = "localhost";
         var newDefaults = _platformService.GetConnectionDefaults(ConnectionTypeValues.FirstOrDefault()?.Id);
-        FormPort = newDefaults.Port.ToString();
+        FormPort = newDefaults.Port > 0 ? newDefaults.Port.ToString() : string.Empty;
         FormDatabaseName = string.Empty;
         FormUsername = newDefaults.Username;
         FormPassword = string.Empty;
@@ -842,9 +865,13 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     partial void OnFormConnectionTypeChanged(string? value)
     {
+        // The TLS list follows the platform: another platform may belong to another engine.
+        SslModeValues = _connectionStringService.GetSecurityOptions(value);
+        OnPropertyChanged(nameof(SslModeValues));
+
         // Unconditionally overwrite Port and SslMode per requirements 4.3
         var defaults = _platformService.GetConnectionDefaults(value);
-        FormPort = defaults.Port.ToString();
+        FormPort = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;
         FormSslMode = defaults.SslMode;
     }
 
@@ -898,7 +925,15 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
             SelectedGroup = FilteredGroups[0];
     }
 
-    [RelayCommand]
+    /// <summary>
+    /// Whether connection text can be exchanged. Reading or writing one is the syntax role's work
+    /// and there is no syntax without an installed engine, so all three export entries and all
+    /// three import entries share this gate. Every other command that touches a saved connection
+    /// works without one.
+    /// </summary>
+    public bool CanUseConnectionText => _platformService.HasInstalledEngine;
+
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void OpenExportDialog()
     {
         if (SelectedConnection is null) return;
@@ -931,7 +966,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
 
     // ── Import / Export commands ──────────────────────────────────────────────
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseConnectionText))]
     private void OpenImportDialog()
     {
         var vm = new ImportConnectionViewModel(_importService);
