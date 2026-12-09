@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!--## [1.5.2] - 2026-12-09-->
+## [1.5.2] - 2026-12-09
 
 ### Fixed
 - The installer carries the database engine: the PostgreSQL adapter is installed into the application's `plugins` folder, so a fresh install has an engine available instead of starting with none. Installer builds verify both the publish folder they package and the built package's own file table, and stop with the reason, so an installer without an engine cannot be produced again.
