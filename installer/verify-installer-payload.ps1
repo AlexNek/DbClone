@@ -5,9 +5,11 @@
 #   -MsiPath <path>     a built MSI, read through the Windows Installer COM API
 #
 # Both checks are engine-neutral: no adapter project, dialect name or assembly name is written here.
-# A `plugins\<dialect>` folder holding at least one assembly satisfies the first check; a file whose
-# install directory, or any parent of it, is named `plugins` satisfies the second. Offline and local,
-# non-zero exit on failure — CI reaches it through build-installer-wix.ps1, which
+# The engine-neutral mark of a published adapter is an assembly with the `.deps.json` a publish writes
+# beside it: a `plugins\<dialect>` folder holding such a pair satisfies the first check, and a file
+# installed into a directory named `plugins` whose own folder holds such a pair satisfies the second.
+# A folder holding dependency assemblies alone is a payload with no engine and fails both. Offline and
+# local, non-zero exit on failure — CI reaches it through build-installer-wix.ps1, which
 # .github/actions/build-installer already runs.
 #
 # Usage:
@@ -30,6 +32,17 @@ function Write-Fail([string]$message) {
     Write-Host "FAILED  $message" -ForegroundColor Red
 }
 
+# A published adapter is an assembly with the `.deps.json` the publish writes beside it. The pair is
+# what tells an adapter apart from the dependency assemblies and platform files that share its folder.
+function Get-EntryAssembly([System.IO.DirectoryInfo]$Folder) {
+    foreach ($assembly in (Get-ChildItem -LiteralPath $Folder.FullName -Filter *.dll -File)) {
+        if (Test-Path -LiteralPath (Join-Path $Folder.FullName ($assembly.BaseName + ".deps.json")) -PathType Leaf) {
+            return $assembly.Name
+        }
+    }
+    return ""
+}
+
 function Test-PublishPayload([string]$Path) {
     $full = [System.IO.Path]::GetFullPath($Path)
 
@@ -44,16 +57,18 @@ function Test-PublishPayload([string]$Path) {
         return $false
     }
 
-    $carrying = @(Get-ChildItem -LiteralPath $plugins -Directory |
-        Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter *.dll -File).Count -gt 0 })
+    $carrying = @()
+    foreach ($folder in (Get-ChildItem -LiteralPath $plugins -Directory)) {
+        $entry = Get-EntryAssembly $folder
+        if ($entry) { $carrying += "$($folder.Name)\$entry" }
+    }
 
     if ($carrying.Count -eq 0) {
-        Write-Fail "publish folder '$full' holds no 'plugins\<dialect>' folder with an assembly, so an installed copy would carry no engine"
+        Write-Fail "publish folder '$full' holds no 'plugins\<dialect>' folder with a published adapter (an assembly and its '.deps.json' beside it), so an installed copy would carry no engine"
         return $false
     }
 
-    $names = ($carrying | ForEach-Object { $_.Name }) -join ", "
-    Write-Pass "publish folder '$full' carries the plugin in plugins\: $names"
+    Write-Pass "publish folder '$full' carries the plugin in plugins\: $($carrying -join ', ')"
     return $true
 }
 
@@ -96,6 +111,29 @@ function Get-LongName([string]$DefaultDir) {
     return $DefaultDir
 }
 
+# The directory a component installs into, as a path of DefaultDir long names from the root down.
+function Get-InstalledPath([string]$Key, $Directories) {
+    $segments = New-Object System.Collections.ArrayList
+    $guard = 0
+
+    while ($Key -and $Directories.ContainsKey($Key) -and $guard -lt 64) {
+        $entry = $Directories[$Key]
+        [void]$segments.Insert(0, $entry.Name)
+        $Key = $entry.Parent
+        $guard++
+    }
+
+    return ($segments -join "\")
+}
+
+# An installed path that carries a directory named `plugins` at any depth.
+function Test-PluginPath([string]$Path) {
+    foreach ($segment in ($Path -split '\\')) {
+        if ($segment -ieq "plugins") { return $true }
+    }
+    return $false
+}
+
 function Test-MsiPayload([string]$Path) {
     $full = [System.IO.Path]::GetFullPath($Path)
 
@@ -125,28 +163,51 @@ function Test-MsiPayload([string]$Path) {
 
         $files = @(Read-MsiRows $database "SELECT File, Component_, FileName FROM File")
 
-        $inPlugins = 0
-        foreach ($file in $files) {
-            $directoryKey = $components[$file[1]]
-            $guard = 0
-
-            while ($directoryKey -and $directories.ContainsKey($directoryKey) -and $guard -lt 64) {
-                $entry = $directories[$directoryKey]
-                if ($entry.Name -ieq "plugins") {
-                    $inPlugins++
-                    break
-                }
-                $directoryKey = $entry.Parent
-                $guard++
-            }
+        $paths = @{}
+        foreach ($key in $directories.Keys) {
+            $paths[$key] = Get-InstalledPath $key $directories
         }
 
-        if ($inPlugins -eq 0) {
-            Write-Fail "MSI '$full' installs $($files.Count) file(s) and none of them into a 'plugins' directory, so the installed product would carry no engine"
+        # File names per installed directory: a plugin is a pair inside one directory, so a file
+        # somewhere below a `plugins` folder is not enough.
+        $namesByDirectory = @{}
+        foreach ($file in $files) {
+            $directoryKey = $components[$file[1]]
+            if (-not $directoryKey) { continue }
+
+            $path = $paths[$directoryKey]
+            if (-not $path) { continue }
+
+            if (-not $namesByDirectory.ContainsKey($path)) {
+                $namesByDirectory[$path] = New-Object System.Collections.ArrayList
+            }
+            [void]$namesByDirectory[$path].Add((Get-LongName $file[2]))
+        }
+
+        $entry = ""
+        foreach ($path in $namesByDirectory.Keys) {
+            if (-not (Test-PluginPath $path)) { continue }
+
+            $names = $namesByDirectory[$path]
+            foreach ($name in $names) {
+                if ($name -notlike "*.dll") { continue }
+
+                $deps = [System.IO.Path]::GetFileNameWithoutExtension($name) + ".deps.json"
+                if (@($names | Where-Object { $_ -ieq $deps }).Count -gt 0) {
+                    $entry = "$path\$name"
+                    break
+                }
+            }
+
+            if ($entry) { break }
+        }
+
+        if (-not $entry) {
+            Write-Fail "MSI '$full' installs $($files.Count) file(s) and none of them as a published adapter (an assembly and its '.deps.json' in one directory) under a 'plugins' directory, so the installed product would carry no engine"
             return $false
         }
 
-        Write-Pass "MSI '$full' installs $inPlugins of $($files.Count) file(s) into a 'plugins' directory"
+        Write-Pass "MSI '$full' installs $($files.Count) file(s), among them the plugin '$entry'"
         return $true
     }
     finally {
