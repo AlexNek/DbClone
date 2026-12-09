@@ -115,11 +115,15 @@
     <!-- Retire a legacy Inno Setup installation (Bug 04, D8) through its own
          uninstaller, before this package writes any file: the record is what
          INSTALLFOLDER was pre-filled from, so an uninstaller run afterwards would
-         delete the payload just written. Immediate and synchronous; cmd /c carries
-         the quoted UninstallString and Inno answers the silent switches. An absent
-         record makes the condition false, so a machine that never had that
-         installation runs nothing. The bundle-driven guard does not apply here:
-         this is not the registration of a bundle that may be applying this MSI. -->
+         delete the payload just written. Scheduled before RemoveFiles, so the tree
+         the uninstaller may delete (its folder is INSTALLFOLDER) is rebuilt by the
+         engine's own RemoveFolders/CreateFolders before InstallFiles copies into it -
+         a run between CreateFolders and InstallFiles would leave InstallFiles with a
+         directory the uninstaller had just removed. Immediate and synchronous; cmd /c
+         carries the quoted UninstallString and Inno answers the silent switches. An
+         absent record makes the condition false, so a machine that never had that
+         installation runs nothing. The bundle-driven guard does not apply here: this
+         is not the registration of a bundle that may be applying this MSI. -->
     <CustomAction Id="RetireLegacyInno"
                   Directory="SystemFolder"
                   Execute="immediate"
@@ -132,7 +136,9 @@
          meet it through its own MSI pass - so the action only starts a detached
          child and returns: the child waits (bounded) for Global\_MSIExecute to be
          released, runs the leftover's QuietUninstallString it finds and logs the
-         outcome to %TEMP%\DbClone-legacy-retire.log.
+         outcome to %ProgramData%\DbClone\installer\DbClone-legacy-retire.log (a
+         stable path: the action runs as LocalSystem, whose %TEMP% is the service's
+         own folder, not the operator's).
          DBCLONEBUNDLEINSTALL excludes the action when a Burn bundle drives this
          MSI: the bundle row then belongs to the running bundle (uninstalling it
          would cancel the install), and the bundle retires its own predecessor.
@@ -149,7 +155,7 @@
                   ExeCommand="cmd.exe /c start &quot;&quot; /b &quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]retire-legacy.ps1&quot;" />
 
     <InstallExecuteSequence>
-      <Custom Action="RetireLegacyInno" Before="InstallFiles"
+      <Custom Action="RetireLegacyInno" Before="RemoveFiles"
               Condition="NOT Installed AND INNOUNINSTALLSTRING" />
       <Custom Action="RetireLegacyRegistrations" Before="InstallFinalize"
               Condition="NOT Installed AND NOT DBCLONEBUNDLEINSTALL AND LEGACYBUNDLEQUIETUNINSTALL" />

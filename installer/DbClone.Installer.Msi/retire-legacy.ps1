@@ -14,10 +14,14 @@
 #
 # The row is retired through its own uninstaller, so its registration and its package
 # cache leave together; an absent row is a no-op. The outcome is appended to
-# %TEMP%\DbClone-legacy-retire.log. Only read-only registry access is used here: no
-# key is written or deleted by this script.
+# %ProgramData%\DbClone\installer\DbClone-legacy-retire.log - a stable path, because
+# the account is LocalSystem when the service performs the install, and %TEMP% there
+# is the service's own temp folder, not the operator's. Only read-only registry
+# access is used here: no key is written or deleted by this script.
 
-$log = Join-Path $env:TEMP 'DbClone-legacy-retire.log'
+$logDirectory = Join-Path $env:ProgramData 'DbClone\installer'
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+$log = Join-Path $logDirectory 'DbClone-legacy-retire.log'
 
 # Wait for the installation that started us to finish. Bounded: a child that never
 # gets the mutex gives up instead of outliving its purpose.
