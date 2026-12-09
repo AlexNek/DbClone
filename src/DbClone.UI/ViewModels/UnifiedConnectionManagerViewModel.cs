@@ -235,10 +235,11 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
             _selectedTabIndex = initialTab == 0 ? s_lastTabIndex : initialTab;
 
         // Set default form values from the active engine's platform defaults, never an
-        // engine value written in the UI.
+        // engine value written in the UI. No engine installed means no default port (0),
+        // which an empty box states honestly.
         var connectionDefaults = _platformService.GetConnectionDefaults(defaultPlatformId);
         _formHost = "localhost";
-        _formPort = connectionDefaults.Port.ToString();
+        _formPort = connectionDefaults.Port > 0 ? connectionDefaults.Port.ToString() : string.Empty;
         _formUsername = connectionDefaults.Username;
         _formPassword = string.Empty;
         _formSslMode = connectionDefaults.SslMode;
@@ -665,7 +666,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         return _exportService.Export(dbConnection, formatId);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExportConnection))]
     private void ExportToClipboard()
     {
         if (SelectedConnection is null) return;
@@ -786,7 +787,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
         FormName = string.Empty;
         FormHost = "localhost";
         var newDefaults = _platformService.GetConnectionDefaults(ConnectionTypeValues.FirstOrDefault()?.Id);
-        FormPort = newDefaults.Port.ToString();
+        FormPort = newDefaults.Port > 0 ? newDefaults.Port.ToString() : string.Empty;
         FormDatabaseName = string.Empty;
         FormUsername = newDefaults.Username;
         FormPassword = string.Empty;
@@ -844,7 +845,7 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
     {
         // Unconditionally overwrite Port and SslMode per requirements 4.3
         var defaults = _platformService.GetConnectionDefaults(value);
-        FormPort = defaults.Port.ToString();
+        FormPort = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;
         FormSslMode = defaults.SslMode;
     }
 
@@ -898,7 +899,14 @@ public sealed partial class UnifiedConnectionManagerViewModel : ObservableObject
             SelectedGroup = FilteredGroups[0];
     }
 
-    [RelayCommand]
+    /// <summary>
+    /// Whether a connection string can be exported. Writing one is the syntax role's work and there
+    /// is no syntax without an installed engine, so all three export entries share this gate. Every
+    /// other command that touches a connection works without one.
+    /// </summary>
+    public bool CanExportConnection => _platformService.HasInstalledEngine;
+
+    [RelayCommand(CanExecute = nameof(CanExportConnection))]
     private void OpenExportDialog()
     {
         if (SelectedConnection is null) return;

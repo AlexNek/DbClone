@@ -100,9 +100,10 @@ public sealed partial class ConnectionViewModel : ObservableObject
         SslModeValues = connectionStringService.SecurityOptions;
 
         // A brand-new (unsaved) connection starts from the active engine's platform defaults,
-        // never from an engine value written in the UI.
+        // never from an engine value written in the UI. No engine installed means no default port
+        // (0), which an empty box states honestly.
         var defaults = platformService.GetConnectionDefaults(_connectionType);
-        _port = defaults.Port.ToString();
+        _port = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;
         _username = defaults.Username;
         _sslMode = defaults.SslMode;
     }
@@ -171,7 +172,7 @@ public sealed partial class ConnectionViewModel : ObservableObject
     {
         var defaults = _platformService.GetConnectionDefaults(value);
         SslMode = defaults.SslMode;
-        Port = defaults.Port.ToString();
+        Port = defaults.Port > 0 ? defaults.Port.ToString() : string.Empty;
     }
 
     partial void OnDatabaseNameChanged(string value)

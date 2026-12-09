@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 using DbAdapter.Definitions;
 
 using DbClone.Application.Exceptions;
@@ -37,6 +39,36 @@ public static class AdapterCatalogSelection
             _ => throw new EngineSelectionException(
                 $@"This connection does not name an engine and more than one is installed ({Describe(catalog)}); choose one.")
         };
+    }
+
+    /// <summary>
+    /// Resolves the adapter that serves a connection whose <c>Engine</c> is <paramref name="engine"/>
+    /// without throwing: <see langword="false"/> in exactly the three cases <see cref="Resolve"/>
+    /// reports — an unmatched name, an empty catalog, and several installed with none named — so a
+    /// caller that must answer anyway (a form's TLS list, its prefilled defaults) can say "nothing
+    /// available" instead of turning a known state into a fault. The caller keeps its own reason text.
+    /// </summary>
+    public static bool TryResolve(
+        this IAdapterCatalog catalog,
+        string? engine,
+        [NotNullWhen(true)] out IDatabaseAdapter? adapter)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+
+        if (!string.IsNullOrWhiteSpace(engine))
+        {
+            adapter = catalog.Find(engine);
+            return adapter is not null;
+        }
+
+        if (catalog.All.Count != 1)
+        {
+            adapter = null;
+            return false;
+        }
+
+        adapter = catalog.All[0];
+        return true;
     }
 
     private static string Describe(IAdapterCatalog catalog) =>

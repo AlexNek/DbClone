@@ -19,6 +19,9 @@ public sealed class PlatformService : IPlatformService
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
 
     /// <inheritdoc />
+    public bool HasInstalledEngine => _catalog.All.Count > 0;
+
+    /// <inheritdoc />
     public IReadOnlyList<PlatformEntry> GetAllPlatforms() => _catalog.Platforms;
 
     /// <inheritdoc />
@@ -46,6 +49,11 @@ public sealed class PlatformService : IPlatformService
             if (owner is not null)
                 return owner.Platform.GetConnectionDefaults(owner.Info.Dialect, platformId);
         }
+
+        // With no engine installed there is no base engine to ask; the defaults are neutral so the
+        // connection forms open with empty boxes instead of a port no engine listens on.
+        if (!HasInstalledEngine)
+            return new PlatformDefaults(0, string.Empty, string.Empty);
 
         // A blank id, or one no adapter claims, falls back to the base engine of the installed adapter.
         var baseAdapter = _catalog.Resolve(null);

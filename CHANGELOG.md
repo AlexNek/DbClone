@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- DbClone starts when no database engine is installed: the main window opens with a banner saying what is unavailable, the operations that need an engine (Copy, Compare, Store, Restore and the live relationship views) are disabled with their shortcuts, and a new connection form starts with an empty port instead of the application closing with a crash dialog. Saved connections, groups, settings, logs, connection import and the stored-catalogue relationship view keep working; the connection manager's export entries are disabled, because writing a connection string needs an engine to read it.
+
 ## [1.5.1] - 2026-12-08
 
 ### Fixed

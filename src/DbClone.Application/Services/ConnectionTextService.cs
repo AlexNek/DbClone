@@ -9,8 +9,9 @@ namespace DbClone.Application.Services;
 /// <summary>
 /// Forwards the connection-text questions to the syntax role of the installed adapter, so the UI
 /// parses and writes connection strings without naming any engine or definitions type.
-/// The adapter is resolved at call time, never at construction, so an empty catalog does not stop
-/// the application from starting.
+/// The adapter is resolved at call time, never at construction, and the questions a window asks
+/// while it is being built answer with an empty or negative value when no engine is installed —
+/// only writing a connection string, which has no meaning without one, still requires an engine.
 /// </summary>
 public sealed class ConnectionTextService : IConnectionTextService
 {
@@ -19,27 +20,51 @@ public sealed class ConnectionTextService : IConnectionTextService
     public ConnectionTextService(IAdapterCatalog catalog) =>
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
 
-    private IConnectionStringSyntax Syntax => _catalog.Resolve(null).Syntax;
+    /// <inheritdoc />
+    public string Dialect =>
+        _catalog.TryResolve(null, out var adapter) ? adapter.Info.Dialect : string.Empty;
 
     /// <inheritdoc />
-    public string Dialect => _catalog.Resolve(null).Info.Dialect;
+    public IReadOnlyList<string> SecurityOptions =>
+        _catalog.TryResolve(null, out var adapter) ? adapter.Syntax.SecurityOptions : [];
 
     /// <inheritdoc />
-    public IReadOnlyList<string> SecurityOptions => Syntax.SecurityOptions;
+    public string DefaultFormatId =>
+        _catalog.TryResolve(null, out var adapter) ? adapter.Syntax.DefaultFormatId : string.Empty;
 
     /// <inheritdoc />
-    public string DefaultFormatId => Syntax.DefaultFormatId;
+    public ESslMode ToSslMode(string identifier) => RequireSyntax().ToSslMode(identifier);
 
     /// <inheritdoc />
-    public ESslMode ToSslMode(string identifier) => Syntax.ToSslMode(identifier);
+    public string BuildKeyValue(ConnectionStringFields fields) => RequireSyntax().BuildKeyValue(fields);
 
     /// <inheritdoc />
-    public string BuildKeyValue(ConnectionStringFields fields) => Syntax.BuildKeyValue(fields);
+    public bool TryParse(string value, out ConnectionStringFields fields)
+    {
+        if (!_catalog.TryResolve(null, out var adapter))
+        {
+            fields = null!;
+            return false;
+        }
+
+        return adapter.Syntax.TryParse(value, out fields);
+    }
 
     /// <inheritdoc />
-    public bool TryParse(string value, out ConnectionStringFields fields) => Syntax.TryParse(value, out fields);
+    public bool TryParseKeyValue(string value, out ConnectionStringFields fields)
+    {
+        if (!_catalog.TryResolve(null, out var adapter))
+        {
+            fields = null!;
+            return false;
+        }
 
-    /// <inheritdoc />
-    public bool TryParseKeyValue(string value, out ConnectionStringFields fields) =>
-        Syntax.TryParseKeyValue(value, out fields);
+        return adapter.Syntax.TryParseKeyValue(value, out fields);
+    }
+
+    /// <summary>
+    /// The syntax role of the installed adapter, for the two answers that cannot exist without one:
+    /// a connection string no engine can read is not a connection string.
+    /// </summary>
+    private IConnectionStringSyntax RequireSyntax() => _catalog.Resolve(null).Syntax;
 }

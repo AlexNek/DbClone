@@ -101,6 +101,13 @@ public sealed partial class MainViewModel : ObservableObject
 
     public OperationContext Context { get; }
 
+    /// <summary>
+    /// Whether the window must state that no database engine is installed. The engine-dependent
+    /// commands are already disabled by <see cref="OperationContext.HasEngine"/>; this is the banner's
+    /// reason, so a missing engine is a state the screen names instead of a fault it dies of.
+    /// </summary>
+    public bool IsEngineMissing => !Context.HasEngine;
+
     public CopyOperationViewModel Copy { get; }
 
     /// <summary>Compare workflow state for XAML bindings (banner, objects strip, status bar).</summary>
@@ -213,8 +220,10 @@ public sealed partial class MainViewModel : ObservableObject
         destination.TableOverview = new TableOverviewPanelViewModel(catalogService, destination);
         destination.TableOverview.ViewRequested += (_, _) => OpenTableOverviewDialog();
 
-        // Create shared context (must exist before stateManager wiring)
-        Context = new OperationContext(source, destination);
+        // Create shared context (must exist before stateManager wiring). The engine state comes from
+        // the catalog at startup: a missing engine disables the commands that need one, it does not
+        // stop the window from opening.
+        Context = new OperationContext(source, destination, platformService.HasInstalledEngine);
 
         // State manager for operation lifecycle
         var stateManager = new ViewModelStateManager();
@@ -416,7 +425,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ── Store/Restore commands ──────────────────────────────────────────────────
 
-    [RelayCommand]
+    /// <summary>Store writes to the source, so it needs an engine.</summary>
+    private bool CanStartStore() => Context.HasEngine;
+
+    /// <summary>Restore writes to the destination, so it needs an engine.</summary>
+    private bool CanStartRestore() => Context.HasEngine;
+
+    /// <summary>Store writes to the source, so it needs an engine.</summary>
+    [RelayCommand(CanExecute = nameof(CanStartStore))]
     private async Task StartStoreAsync()
     {
         var settingsPersister = new SettingsPersistenceManager(_settingsService, Settings);
@@ -432,7 +448,8 @@ public sealed partial class MainViewModel : ObservableObject
         await ExecuteStoreWorkflowAsync("Store", ct => RunStoreAsync(catalogPath, ct));
     }
 
-    [RelayCommand]
+    /// <summary>Restore writes to the destination, so it needs an engine.</summary>
+    [RelayCommand(CanExecute = nameof(CanStartRestore))]
     private async Task StartRestoreAsync()
     {
         var settingsPersister = new SettingsPersistenceManager(_settingsService, Settings);
@@ -476,11 +493,13 @@ public sealed partial class MainViewModel : ObservableObject
         await _relationshipView.ShowCatalogAsync(catalogPath, StoreRestoreState);
     }
 
-    /// <summary>A side is viewable when it names a database and nothing else is running.</summary>
+    /// <summary>
+    /// A side is viewable when an engine is installed, it names a database, and nothing else is running.
+    /// </summary>
     /// <param name="connection">The side whose button is being asked about.</param>
     /// <returns>Whether its relationship view can be opened now.</returns>
     private bool CanViewRelationships(ConnectionViewModel connection) =>
-        !Context.IsBusy && !string.IsNullOrWhiteSpace(connection.DatabaseName);
+        Context.HasEngine && !Context.IsBusy && !string.IsNullOrWhiteSpace(connection.DatabaseName);
 
     /// <summary>
     /// Reads one side and presents it. The busy lock covers the app — a metadata read is a real query —

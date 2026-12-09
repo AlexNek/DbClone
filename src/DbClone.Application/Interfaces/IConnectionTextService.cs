@@ -6,32 +6,46 @@ namespace DbClone.Application.Interfaces;
 /// <summary>
 /// The application's route to the engine's connection-text syntax: whether a piece of
 /// text is a connection string and how to write one. Implemented over the adapter's
-/// syntax role so no UI file names a definitions type.
+/// syntax role so no UI file names a definitions type. With no engine installed the
+/// questions a window asks while it is being built still answer — empty or false — so
+/// a missing engine is a state the screen can state rather than a fault it cannot survive.
 /// </summary>
 public interface IConnectionTextService
 {
     /// <summary>
-    /// The dialect of the active engine, reported by its adapter. Lets the UI stamp a connection's
-    /// provider identity without naming an engine. Throws when no engine is installed.
+    /// The dialect of the active engine, reported by its adapter, so the UI can stamp a
+    /// connection's provider identity without naming an engine. Empty when no engine is installed.
     /// </summary>
     string Dialect { get; }
 
-    /// <summary>The TLS identifiers the active engine offers the connection form.</summary>
+    /// <summary>
+    /// The TLS identifiers the active engine offers the connection form. Empty when no engine is
+    /// installed — the form shows no choices rather than choices no engine would accept.
+    /// </summary>
     IReadOnlyList<string> SecurityOptions { get; }
 
-    /// <summary>The format id to use when the user picks none, taken from the active engine.</summary>
+    /// <summary>
+    /// The format id to use when the user picks none, taken from the active engine. Empty when no
+    /// engine is installed.
+    /// </summary>
     string DefaultFormatId { get; }
 
-    /// <summary>Maps a TLS identifier onto the shared enum for boundary types that still take it.</summary>
+    /// <summary>
+    /// Maps a TLS identifier onto the shared enum for boundary types that still take it.
+    /// Requires an engine: this is part of writing a connection string.
+    /// </summary>
     ESslMode ToSslMode(string identifier);
 
+    /// <summary>Writes a connection string. Requires an engine, for the same reason.</summary>
     string BuildKeyValue(ConnectionStringFields fields);
 
     /// <summary>
     /// Parses a connection string in any supported format (key-value, URI, etc.).
-    /// The provider determines which URI schemes and formats it recognises.
+    /// The provider determines which URI schemes and formats it recognises. Answers
+    /// <see langword="false"/> when no engine is installed: nothing can claim text it cannot read.
     /// </summary>
     bool TryParse(string value, out ConnectionStringFields fields);
 
+    /// <summary>Parses the key-value format. Answers <see langword="false"/> when no engine is installed.</summary>
     bool TryParseKeyValue(string value, out ConnectionStringFields fields);
 }
