@@ -520,6 +520,20 @@ public sealed partial class InstallerViewModel : ObservableObject
 
     // --- Engine Event Handlers ---
 
+    /// <summary>
+    /// Drops what the previous detection pass read about a legacy Inno Setup
+    /// installation, in the view model and in the engine variable the bundle's
+    /// search writes. Called at detect begin, before that search runs: Burn
+    /// resets its package and plan state there but not variables, and a search
+    /// writes nothing when the value is absent, so without the clear a pass
+    /// that no longer finds the record would still report the earlier folder.
+    /// </summary>
+    public void ClearLegacyInnoVariable()
+    {
+        _legacyInnoFolder = null;
+        _engine.SetVariableString("LegacyInnoFolder", string.Empty, false);
+    }
+
     public void OnDetectComplete(DetectCompleteEventArgs args)
     {
         if (args.Status >= 0)

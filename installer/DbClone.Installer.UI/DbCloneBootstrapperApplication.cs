@@ -90,6 +90,10 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
                 _viewModel = new InstallerViewModel(engine);
 
                 // Subscribe to engine events to forward to the view model on the UI thread
+                // Each detection pass must describe the machine as it is now: the legacy
+                // Inno variable is cleared at detect begin, before the search that writes
+                // it runs, so a pass that no longer finds the record reports no folder.
+                DetectBegin += (_, _) => _dispatcher.Invoke(() => _viewModel.ClearLegacyInnoVariable());
                 DetectComplete += (_, args) => _dispatcher.Invoke(() => _viewModel.OnDetectComplete(args));
                 DetectRelatedBundle += (_, args) => _dispatcher.Invoke(() => _viewModel.OnDetectRelatedBundle(args));
                 DetectRelatedMsiPackage += (_, args) => _dispatcher.Invoke(() => _viewModel.OnDetectRelatedMsiPackage(args));
@@ -198,9 +202,7 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
             var legacyInno = WritesInstallation(plannedAction) ? ReadVariable("LegacyInnoFolder") : null;
             if (legacyInno is not null)
             {
-                LogOperatorLine($"blocked: {LegacyInnoBlock.Message(legacyInno)}");
-                silentDispatcher?.InvokeShutdown();
-                engine.Quit(LegacyInnoBlock.ExitCode);
+                StopForLegacyInno(legacyInno, silentDispatcher);
                 return;
             }
 
@@ -233,6 +235,32 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
 
         // Block Run() until the silent pump finishes.
         staThread.Join();
+    }
+
+    /// <summary>
+    /// Ends a silent install that found a legacy Inno Setup record: records the
+    /// sentence, shows it to the user of a passive run and quits with the
+    /// shared failure code. A passive run is the application's own update,
+    /// which has already closed itself, so this dialog is the only place the
+    /// recovery instruction is read; a quiet run shows no dialog and reports
+    /// the failure through its exit code alone.
+    /// </summary>
+    private void StopForLegacyInno(string folder, Dispatcher? dispatcher)
+    {
+        var message = LegacyInnoBlock.Message(folder);
+        LogOperatorLine($"blocked: {message}");
+
+        if (_command?.Display == Display.Passive)
+        {
+            dispatcher?.Invoke(() => MessageBox.Show(
+                message,
+                "DbClone Setup",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning));
+        }
+
+        dispatcher?.InvokeShutdown();
+        engine.Quit(LegacyInnoBlock.ExitCode);
     }
 
     /// <summary>

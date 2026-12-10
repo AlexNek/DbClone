@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Setup refuses to install beside a pre-WiX Inno Setup installation instead of migrating into it: the Setup exe stops on an error page naming the folder that installation occupies and asks for it to be uninstalled from *Settings > Apps* first, and a standalone run of the MSI stops with the same sentence. A silent or application-driven install that runs into one ends as a failed update and changes nothing; a repair or an uninstall of DbClone itself is never blocked, which is how such a machine is cleaned up.
+- Setup refuses to install beside a pre-WiX Inno Setup installation instead of migrating into it: the Setup exe stops on an error page naming the folder that installation occupies and asks for it to be uninstalled from *Settings > Apps* first, and a standalone run of the MSI stops with the same sentence. An install run by the application's own update shows that sentence in a dialog before it ends — the application has already closed itself for that update, so the dialog is where the instruction is read — while a `/quiet` install stays noninteractive and reports only the failure. Both end as a failed update and change nothing; a repair or an uninstall of DbClone itself is never blocked, which is how such a machine is cleaned up.
 
 ### Fixed   
 - An installation made from the MSI shows the DbClone icon in *Settings > Apps*: the package now tells Windows Installer which icon the entry uses, so the entry no longer falls back to the generic installer figure and looks like an installation made with the Setup exe.
