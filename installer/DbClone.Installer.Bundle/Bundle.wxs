@@ -98,6 +98,11 @@
         <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"
                      Condition="NOT WixBundleInstalled" />
         <MsiProperty Name="INSTALLDESKTOPSHORTCUT" Value="[InstallDesktopShortcut]" />
+        <!-- Tell the MSI it is driven by this bundle (Bug 04). The MSI retires
+             leftover registrations a bare MSI install cannot own; under the
+             bundle that row is this bundle's own Apps & features entry, and
+             the bundle retires its predecessor itself. -->
+        <MsiProperty Name="DBCLONEBUNDLEINSTALL" Value="1" />
       </MsiPackage>
 
     </Chain>
