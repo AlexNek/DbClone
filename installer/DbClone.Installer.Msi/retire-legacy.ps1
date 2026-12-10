@@ -8,9 +8,9 @@
 #   - the row a previous Burn bundle registered under its ProviderKey (the bundle
 #     registers no MSI product there, so a major upgrade of the MSI cannot remove it).
 #
-# A legacy Inno Setup installation is not handled here: its uninstaller deletes the
-# files it recorded, and the record is what INSTALLFOLDER was pre-filled from, so it
-# is retired by the MSI itself before its files land (Package.wxs, RetireLegacyInno).
+# A legacy Inno Setup installation is not handled here: it is never migrated into or
+# retired behind the user's back. Its presence stops the installation instead, with the
+# folder it occupies (Package.wxs, the INNOINSTALLLOCATION launch condition).
 #
 # The row is retired through its own uninstaller, so its registration and its package
 # cache leave together; an absent row is a no-op. The outcome is appended to

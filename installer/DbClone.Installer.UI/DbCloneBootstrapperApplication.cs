@@ -184,13 +184,27 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
 
         DetectComplete += (_, args) =>
         {
-            if (args.Status >= 0)
-                engine.Plan(plannedAction);
-            else
+            if (args.Status < 0)
             {
                 silentDispatcher?.InvokeShutdown();
                 engine.Quit(args.Status);
+                return;
             }
+
+            // Same rule as the wizard: a legacy Inno Setup installation stops an
+            // install, and the package blocks the same record itself. Only an
+            // install is refused - a repair or an uninstall writes no new
+            // installation and is how the machine is cleaned up.
+            var legacyInno = WritesInstallation(plannedAction) ? ReadVariable("LegacyInnoFolder") : null;
+            if (legacyInno is not null)
+            {
+                LogOperatorLine($"blocked: {LegacyInnoBlock.Message(legacyInno)}");
+                silentDispatcher?.InvokeShutdown();
+                engine.Quit(LegacyInnoBlock.ExitCode);
+                return;
+            }
+
+            engine.Plan(plannedAction);
         };
 
         PlanComplete += (_, args) =>
@@ -206,9 +220,7 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
 
         ApplyComplete += (_, args) =>
         {
-            var relog = Path.Combine(Path.GetTempPath(), "dbclone-relaunch.log");
-            try { File.AppendAllText(relog, $"{DateTime.Now:O} ApplyComplete status={args.Status} relaunch={_relaunchAfterInstall}\n"); }
-            catch { /* diagnostic only */ }
+            LogOperatorLine($"ApplyComplete status={args.Status} relaunch={_relaunchAfterInstall}");
 
             if (args.Status >= 0 && _relaunchAfterInstall)
                 RelaunchApplication();
@@ -224,6 +236,53 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
     }
 
     /// <summary>
+    /// True for the actions that write a new installation; only those can be
+    /// blocked by a legacy Inno Setup record.
+    /// </summary>
+    private static bool WritesInstallation(LaunchAction action) =>
+        action is LaunchAction.Unknown or LaunchAction.Install or LaunchAction.UpdateReplace;
+
+    /// <summary>
+    /// Reads a bundle variable as text, expanding the reference rather than the
+    /// value: a formatted variable's own default is resolved when the reference
+    /// is expanded, while the plain string a registry search wrote is handed
+    /// back untouched - which is what keeps brackets in a folder name
+    /// ("D:\Apps\DbClone [Tools]") literal instead of reading them as variable
+    /// references. Null for an absent or empty value.
+    /// </summary>
+    private string? ReadVariable(string name)
+    {
+        try
+        {
+            var value = engine.FormatString($"[{name}]");
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch
+        {
+            // Variable not defined.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Appends one line to %TEMP%\dbclone-relaunch.log, the operator channel of
+    /// the update flow that drives this Setup exe. Diagnostic only.
+    /// </summary>
+    private static void LogOperatorLine(string line)
+    {
+        try
+        {
+            File.AppendAllText(
+                Path.Combine(Path.GetTempPath(), "dbclone-relaunch.log"),
+                $"{DateTime.Now:O} {line}\n");
+        }
+        catch
+        {
+            // Diagnostic only.
+        }
+    }
+
+    /// <summary>
     /// Restarts the installed application after a successful silent update.
     /// Launched via cmd start so the app is fully detached from the
     /// bootstrapper's process/job objects and survives engine.Quit().
@@ -231,22 +290,14 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
     /// </summary>
     private void RelaunchApplication()
     {
-        var log = Path.Combine(Path.GetTempPath(), "dbclone-relaunch.log");
         try
         {
-            // Expand the reference instead of formatting the value just read:
-            // Burn resolves a formatted variable's own value when the reference is
-            // expanded, while a path the bundle's registry search wrote is stored
-            // as a plain string and comes back untouched. Formatting the text here
-            // would read brackets in a folder name ("D:\Apps\DbClone [Tools]")
-            // as variable references and relaunch from a path that does not exist.
-            var folder = engine.FormatString("[InstallFolder]");
+            var folder = ReadVariable("InstallFolder") ?? string.Empty;
 
-            var exePath = string.IsNullOrEmpty(folder)
+            var exePath = folder.Length == 0
                               ? ""
                               : Path.Combine(folder.TrimEnd('\\'), "DbClone.exe");
-            File.AppendAllText(log,
-                $"{DateTime.Now:O} relaunch: folder='{folder}' exe='{exePath}' exists={File.Exists(exePath)}\n");
+            LogOperatorLine($"relaunch: folder='{folder}' exe='{exePath}' exists={File.Exists(exePath)}");
 
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
                 return;
@@ -261,11 +312,11 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
                 CreateNoWindow = true
             };
             Process.Start(psi);
-            File.AppendAllText(log, $"{DateTime.Now:O} relaunch started via cmd.\n");
+            LogOperatorLine("relaunch started via cmd.");
         }
         catch (Exception ex)
         {
-            File.AppendAllText(log, $"{DateTime.Now:O} relaunch ERROR: {ex}\n");
+            LogOperatorLine($"relaunch ERROR: {ex}");
         }
     }
 }

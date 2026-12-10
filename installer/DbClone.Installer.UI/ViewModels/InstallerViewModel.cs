@@ -128,6 +128,13 @@ public sealed partial class InstallerViewModel : ObservableObject
     /// <summary>Status line to show after the next detection completes.</summary>
     private string? _pendingDetectMessage;
 
+    /// <summary>
+    /// Folder occupied by a legacy Inno Setup installation found by the bundle's
+    /// search, or null when none exists. DbClone has no Inno era to carry
+    /// forward, so its presence stops an install instead of being migrated into.
+    /// </summary>
+    private string? _legacyInnoFolder;
+
     [ObservableProperty]
     private bool _licenseAccepted;
 
@@ -201,6 +208,13 @@ public sealed partial class InstallerViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void Close()
+    {
+        // Leaves the failure page: nothing runs, so there is nothing to confirm.
+        Application.Current?.MainWindow?.Close();
+    }
+
+    [RelayCommand]
     private void BrowseFolder()
     {
         var dialog = new OpenFolderDialog
@@ -220,8 +234,15 @@ public sealed partial class InstallerViewModel : ObservableObject
     [RelayCommand]
     private void Update()
     {
-        // Plan a normal install: Burn's major upgrade replaces the previous
-        // MSI, and file overwrite handles legacy Inno installs.
+        // A new installation cannot start while a legacy Inno Setup record is
+        // on the machine; the package blocks it too (Package.wxs).
+        if (_legacyInnoFolder is not null)
+        {
+            ShowLegacyInnoBlocked();
+            return;
+        }
+
+        // Plan a normal install: Burn's major upgrade replaces the previous MSI.
         PlanAction(LaunchAction.Install);
     }
 
@@ -518,27 +539,19 @@ public sealed partial class InstallerViewModel : ObservableObject
             InstalledVersion = _detectedBundleVersion ?? string.Empty;
             _detectedBundleVersion = null;
 
-            // The bundle resolves InstallFolder via its searches (Inno legacy
-            // path or the Program Files default) during detection - pick that
-            // up instead of always defaulting to Program Files.
-            try
+            // The bundle resolves InstallFolder via its searches (the folder the
+            // installation recorded, or the Program Files default) during
+            // detection - pick that up instead of always defaulting to Program
+            // Files.
+            var resolved = ReadVariable("InstallFolder");
+            if (resolved is not null)
             {
-                // Expand the reference, not the value: the declared default is a
-                // formatted string that Burn resolves when the reference is expanded,
-                // while a path the searches wrote is a plain string handed back
-                // untouched - so a folder named with brackets ("D:\Apps\DbClone
-                // [Tools]") is used as the path it is instead of being read as a set
-                // of variable references, which would point at a folder without them.
-                var resolved = _engine.FormatString("[InstallFolder]");
-                if (!string.IsNullOrWhiteSpace(resolved))
-                {
-                    InstallFolder = resolved.TrimEnd('\\');
-                }
+                InstallFolder = resolved.TrimEnd('\\');
             }
-            catch
-            {
-                // Variable not defined - keep the default.
-            }
+
+            // A legacy Inno Setup installation is reported, never migrated into
+            // (LegacyInnoBlock).
+            _legacyInnoFolder = ReadVariable("LegacyInnoFolder");
 
             // Repair can restore files when this bundle itself is registered
             // (Burn maintains it) or a related MSI product was detected
@@ -560,7 +573,7 @@ public sealed partial class InstallerViewModel : ObservableObject
             // Ground truth: does the application actually exist on disk in
             // the resolved folder? Also fills in the version from the exe
             // metadata when Burn's detection only reported "Unknown" (orphan
-            // MSI) or found nothing at all (legacy Inno install).
+            // MSI) or found nothing at all (a folder outside any registration).
             var exePath = System.IO.Path.Combine(InstallFolder, "DbClone.exe");
             IsAppPresent = System.IO.File.Exists(exePath);
             if (IsAppPresent)
@@ -572,10 +585,10 @@ public sealed partial class InstallerViewModel : ObservableObject
                 }
             }
 
-            // A stale Inno/legacy registry entry can point InstallFolder at
-            // a folder that no longer exists. Without anything registered
-            // that path is meaningless - fall back to the default location
-            // (locally and in the engine, so the MSI receives it too).
+            // The recorded path can point InstallFolder at a folder that no
+            // longer exists (moved or deleted outside Setup). Without anything
+            // registered that path is meaningless - fall back to the default
+            // location (locally and in the engine, so the MSI receives it too).
             if (!IsAppPresent && !CanUninstall && !System.IO.Directory.Exists(InstallFolder))
             {
                 InstallFolder = GetDefaultInstallFolder();
@@ -610,6 +623,13 @@ public sealed partial class InstallerViewModel : ObservableObject
                 StatusMessage = _pendingDetectMessage;
                 _pendingDetectMessage = null;
             }
+
+            // A new installation is refused while that record exists, so the
+            // wizard opens on the error instead of on a folder page nothing can
+            // be installed from. An installed product keeps its maintenance
+            // page: uninstalling it is how the machine is cleaned up.
+            if (_legacyInnoFolder is not null && !IsExistingInstall)
+                ShowLegacyInnoBlocked();
         }
         else
         {
@@ -786,9 +806,15 @@ public sealed partial class InstallerViewModel : ObservableObject
 
     private InstallerState StartInstall()
     {
-        // Warn when the chosen folder already contains files (e.g. a legacy
-        // Inno install or an unrelated application) so the user can pick
-        // another location before anything is written.
+        // Nothing may be installed while that record exists (LegacyInnoBlock).
+        if (_legacyInnoFolder is not null)
+        {
+            return ShowLegacyInnoBlocked();
+        }
+
+        // Warn when the chosen folder already contains files (e.g. an
+        // application already installed there) so the user can pick another
+        // location before anything is written.
         if (System.IO.Directory.Exists(InstallFolder)
             && System.IO.Directory.EnumerateFileSystemEntries(InstallFolder).Any())
         {
@@ -828,6 +854,41 @@ public sealed partial class InstallerViewModel : ObservableObject
             _ => "Working..."
         };
         _engine.Plan(action);
+    }
+
+    /// <summary>
+    /// Reports a legacy Inno Setup installation and stops the wizard on the
+    /// failure page, naming the folder that installation occupies.
+    /// </summary>
+    private InstallerState ShowLegacyInnoBlocked()
+    {
+        StatusMessage = LegacyInnoBlock.Message(_legacyInnoFolder!);
+        ExitCode = LegacyInnoBlock.ExitCode;
+        CurrentState = InstallerState.Failed;
+        return InstallerState.Failed;
+    }
+
+    /// <summary>
+    /// Reads a bundle variable as text, expanding the reference rather than the
+    /// value: the declared default of a formatted variable is resolved when the
+    /// reference is expanded, while a value a registry search wrote is a plain
+    /// string handed back untouched - so a folder named with brackets
+    /// ("D:\Apps\DbClone [Tools]") is used as the path it is instead of being
+    /// read as a set of variable references, which would point at a folder
+    /// without them. Returns null for a variable that is absent or empty.
+    /// </summary>
+    private string? ReadVariable(string name)
+    {
+        try
+        {
+            var value = _engine.FormatString($"[{name}]");
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch
+        {
+            // Variable not defined.
+            return null;
+        }
     }
 
     private InstallerState CloseInstaller()

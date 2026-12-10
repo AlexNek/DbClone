@@ -55,9 +55,9 @@
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
 
     <!-- Desktop shortcut switch (condition of the DesktopShortcut component).
-         Default 0 = off, matching the bundle wizard default and the legacy
-         Inno task. The bundle overrides it from the wizard checkbox; it is
-         Secure so both paths evaluate the component identically. -->
+         Default 0 = off, matching the bundle wizard default. The bundle
+         overrides it from the wizard checkbox; it is Secure so both paths
+         evaluate the component identically. -->
     <Property Id="INSTALLDESKTOPSHORTCUT" Secure="yes" Value="0" />
 
     <!-- Set by Bundle.wxs when this MSI is bundle-driven (Bug 04). Secure: a
@@ -65,13 +65,20 @@
          and the guard below is evaluated in the execute sequence. -->
     <Property Id="DBCLONEBUNDLEINSTALL" Secure="yes" />
 
-    <!-- Detect a legacy Inno Setup install (same AppId as the MSI UpgradeCode).
-         When found and this is a fresh install, fill INSTALLFOLDER with the old
-         location so a standalone run that names no folder upgrades in place. A
-         folder that is already set wins: the bundle passes the folder its wizard
-         chose on the command line and a standalone wizard fills the property on
-         its folder page, so NOT INSTALLFOLDER keeps this action from moving an
-         installation its caller has already located. -->
+    <!-- Detect a legacy Inno Setup installation (same AppId as the UpgradeCode).
+         DbClone has no Inno era to carry forward, so such a record is an error
+         rather than a location to migrate into: the installation stops and names
+         the folder that installation occupies. The condition holds for a new
+         install and for an upgrade (Installed is false in both); a repair or an
+         uninstall of this product is never blocked, because that is how the
+         machine is cleaned up while the record is still there. Secure: the
+         execute-sequence pass reads the property on the server side.
+         Both registry views are searched, as the bundle registration below is:
+         the legacy installer's mode, not this package's platform, decides which
+         view holds the key, and at most one view answers, so the property and the
+         message still name a single folder.
+         Keep the message under 255 characters - LaunchCondition.Description is
+         an S255 column and a longer string trips ICE03. -->
     <Property Id="INNOINSTALLLOCATION" Secure="yes">
       <RegistrySearch Id="InnoInstallPath"
                       Root="HKLM"
@@ -79,26 +86,15 @@
                       Name="InstallLocation"
                       Type="raw"
                       Bitness="always64" />
-    </Property>
-    <SetProperty Id="INSTALLFOLDER"
-                 Value="[INNOINSTALLLOCATION]"
-                 After="AppSearch"
-                 Sequence="first"
-                 Condition="INNOINSTALLLOCATION AND NOT INSTALLFOLDER AND NOT Installed" />
-
-    <!-- The same record's uninstaller, used to retire that installation (Bug 04,
-         D8). It runs before this package writes its files, because the record is
-         what INSTALLFOLDER was just pre-filled from (the adoption case): an Inno
-         uninstaller run after the files landed would delete the payload this
-         install wrote. -->
-    <Property Id="INNOUNINSTALLSTRING" Secure="yes">
-      <RegistrySearch Id="InnoUninstallString"
+      <RegistrySearch Id="InnoInstallPath32"
                       Root="HKLM"
                       Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{A3F7C2E1-9B4D-4E8A-B6F1-2D5C8A3E7F90}_is1"
-                      Name="UninstallString"
+                      Name="InstallLocation"
                       Type="raw"
-                      Bitness="always64" />
+                      Bitness="always32" />
     </Property>
+    <Launch Condition="NOT INNOINSTALLLOCATION OR Installed"
+            Message="DbClone is still installed by the previous Inno Setup installer at [INNOINSTALLLOCATION]. Uninstall it from Settings &gt; Apps, then run this installer again." />
 
     <!-- Leftover registration written by a previous Burn bundle (Bug 04). The
          bundle registers its own Apps & features row and registers no MSI
@@ -122,24 +118,6 @@
                       Type="raw"
                       Bitness="always32" />
     </Property>
-
-    <!-- Retire a legacy Inno Setup installation (Bug 04, D8) through its own
-         uninstaller, before this package writes any file: the record is what
-         INSTALLFOLDER was pre-filled from, so an uninstaller run afterwards would
-         delete the payload just written. Scheduled before RemoveFiles, so the tree
-         the uninstaller may delete (its folder is INSTALLFOLDER) is rebuilt by the
-         engine's own RemoveFolders/CreateFolders before InstallFiles copies into it -
-         a run between CreateFolders and InstallFiles would leave InstallFiles with a
-         directory the uninstaller had just removed. Immediate and synchronous; cmd /c
-         carries the quoted UninstallString and Inno answers the silent switches. An
-         absent record makes the condition false, so a machine that never had that
-         installation runs nothing. The bundle-driven guard does not apply here: this
-         is not the registration of a bundle that may be applying this MSI. -->
-    <CustomAction Id="RetireLegacyInno"
-                  Directory="SystemFolder"
-                  Execute="immediate"
-                  Return="ignore"
-                  ExeCommand="cmd.exe /c &quot;&quot;[INNOUNINSTALLSTRING]&quot; /VERYSILENT /SUPPRESSMSGBOXES /NORESTART&quot;" />
 
     <!-- Retire the registration this product does not own (Bug 04): the Burn
          bundle row above. Its uninstaller cannot run inline - this install holds
@@ -166,8 +144,6 @@
                   ExeCommand="cmd.exe /c start &quot;&quot; /b &quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]retire-legacy.ps1&quot;" />
 
     <InstallExecuteSequence>
-      <Custom Action="RetireLegacyInno" Before="RemoveFiles"
-              Condition="NOT Installed AND INNOUNINSTALLSTRING" />
       <Custom Action="RetireLegacyRegistrations" Before="InstallFinalize"
               Condition="NOT Installed AND NOT DBCLONEBUNDLEINSTALL AND LEGACYBUNDLEQUIETUNINSTALL" />
     </InstallExecuteSequence>

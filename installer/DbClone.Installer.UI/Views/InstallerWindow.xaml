@@ -96,11 +96,38 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
+                <!-- Cancelling an installation is meaningless on the failure
+                     page, where nothing is running: Close leaves it without a
+                     confirmation and keeps the exit code the failure states. -->
                 <Button Grid.Column="1"
                         Content="Cancel"
                         Command="{Binding CancelCommand}"
                         Style="{DynamicResource SecondaryButtonStyle}"
-                        Margin="0,0,8,0" />
+                        Margin="0,0,8,0">
+                    <Button.Visibility>
+                        <Binding Path="CurrentState" ConverterParameter="Failed">
+                            <Binding.Converter>
+                                <vm:StateVisibilityConverter />
+                            </Binding.Converter>
+                        </Binding>
+                    </Button.Visibility>
+                </Button>
+
+                <Button Grid.Column="1"
+                        Content="Close"
+                        Command="{Binding CloseCommand}"
+                        Margin="0,0,8,0">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CurrentState}" Value="{x:Static vm:InstallerViewModel+InstallerState.Failed}">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
 
                 <Button Grid.Column="2"
                         Command="{Binding NavigateBackCommand}"
