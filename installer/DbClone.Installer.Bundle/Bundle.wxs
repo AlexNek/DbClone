@@ -32,6 +32,24 @@
       Value="InstallLocation"
       Variable="InstallFolder" />
 
+    <!-- The folder the installation itself recorded (Bug 06). The MSI's
+         RegistryInstallPath component writes INSTALLFOLDER into this value on
+         every install, so an update, repair, modify or uninstall driven by this
+         Setup exe reads the product's own location instead of deriving one from
+         the compiled default. Ordered after the Inno search: a machine carrying
+         only a legacy Inno installation has no such value and keeps the Inno
+         path, and a machine carrying both takes the recorded value. Like the
+         search above, this one only sets the variable when the value exists, so
+         a clean machine keeps the formatted default below. -->
+    <util:RegistrySearch
+      Id="RecordedInstallPath"
+      Root="HKLM"
+      Key="Software\DbClone"
+      Value="InstallPath"
+      Bitness="always64"
+      After="InnoInstallPath"
+      Variable="InstallFolder" />
+
     <!-- Default install location; the Options page editbox is bound to this variable.
          Type="formatted" makes Burn resolve [ProgramFiles64Folder] when the value is
          read (a plain string Variable would keep the brackets literally). -->
@@ -91,12 +109,15 @@
       <!-- DbClone MSI -->
       <MsiPackage Id="DbCloneMsi"
                   SourceFile="!(bindpath.DbClone.Installer.Msi)\DbClone.msi">
-        <!-- INSTALLFOLDER is only passed for fresh installs (incl. the Inno
-             migration case, where InstallFolder holds the old path). On
-             update/repair the MSI major upgrade keeps the existing location
-             on its own - overriding it here would relocate the product. -->
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"
-                     Condition="NOT WixBundleInstalled" />
+        <!-- INSTALLFOLDER is an input to every install-shaped action, never an
+             output of it (Bug 06): InstallFolder holds the folder this machine's
+             installation recorded (or the Inno path, or the Program Files
+             default on a clean machine), so passing it here makes the bundle
+             and the MSI agree by construction. Gating it on NOT
+             WixBundleInstalled let the compiled default reach the MSI during a
+             version-to-version upgrade - that variable is 0 in an upgrade -
+             which relocated the product. -->
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
         <MsiProperty Name="INSTALLDESKTOPSHORTCUT" Value="[InstallDesktopShortcut]" />
         <!-- Tell the MSI it is driven by this bundle (Bug 04). The MSI retires
              leftover registrations a bare MSI install cannot own; under the
