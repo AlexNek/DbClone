@@ -31,6 +31,15 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!-- The icon Settings > Apps draws for this product (Bug 05). Windows
+         Installer writes the ARP `DisplayIcon` value from this property, which
+         names a row of the `Icon` table; the row is the one the shortcuts
+         already declare (Shortcuts.wxs, `AppIcon`), so the icon is embedded in
+         this package and does not depend on the payload's file staying in one
+         place. A row in the Icon table alone is not an ARP icon - only this
+         property makes it one. -->
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
     <!-- Full interactive wizard for standalone runs (fresh install and
          maintenance); when executed via the bundle, Burn runs the MSI
          silently so this UI never appears - the bundle's WPF wizard leads
