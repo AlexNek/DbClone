@@ -21,15 +21,46 @@
       <?include ..\DbClone.Installer.UI\bin\BootstrapperApplicationPayloads.wxi ?>
     </BootstrapperApplication>
 
-    <!-- Detect existing Inno Setup installation by registry. Writes directly into
-         InstallFolder so the Options page editbox and the MSI use the previous path.
-         The search only sets the variable when the value is found; on clean machines
-         the formatted default below applies instead. -->
+    <!-- Detect a legacy Inno Setup installation (same AppId as the package's
+         UpgradeCode) so the wizard can stop on it. It writes its own variable and
+         never InstallFolder: such a record is an anomaly to report, not a location
+         to migrate into, and the package blocks the same record itself (Package.wxs,
+         INNOINSTALLLOCATION). Both registry views are searched, like the package's
+         own searches: the legacy installer's mode, not this artifact's platform,
+         decides which view holds the key, so at most one view answers and either
+         answer is the error. Empty on every machine without that installation. -->
+    <Variable Name="LegacyInnoFolder" />
     <util:RegistrySearch
       Id="InnoInstallPath"
       Root="HKLM"
       Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{A3F7C2E1-9B4D-4E8A-B6F1-2D5C8A3E7F90}_is1"
       Value="InstallLocation"
+      Bitness="always64"
+      Variable="LegacyInnoFolder" />
+    <util:RegistrySearch
+      Id="InnoInstallPath32"
+      Root="HKLM"
+      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{A3F7C2E1-9B4D-4E8A-B6F1-2D5C8A3E7F90}_is1"
+      Value="InstallLocation"
+      Bitness="always32"
+      Variable="LegacyInnoFolder" />
+
+    <!-- The folder the installation itself recorded (Bug 06). The MSI's
+         RegistryInstallPath component writes INSTALLFOLDER into this value on
+         every install, so an update, repair, modify or uninstall driven by this
+         Setup exe reads the product's own location instead of deriving one from
+         the compiled default. The search only sets the variable when the value
+         exists, so a machine without that record keeps the formatted default
+         below. The registry view is left at its default so the search matches
+         this bundle's bitness, which is the bitness of the package that wrote the
+         value: an x86 package writes it into the 32-bit view (WOW6432Node), which
+         a forced 64-bit search misses and answers with the compiled default - the
+         relocation this search prevents. -->
+    <util:RegistrySearch
+      Id="RecordedInstallPath"
+      Root="HKLM"
+      Key="Software\DbClone"
+      Value="InstallPath"
       Variable="InstallFolder" />
 
     <!-- Default install location; the Options page editbox is bound to this variable.
@@ -91,12 +122,14 @@
       <!-- DbClone MSI -->
       <MsiPackage Id="DbCloneMsi"
                   SourceFile="!(bindpath.DbClone.Installer.Msi)\DbClone.msi">
-        <!-- INSTALLFOLDER is only passed for fresh installs (incl. the Inno
-             migration case, where InstallFolder holds the old path). On
-             update/repair the MSI major upgrade keeps the existing location
-             on its own - overriding it here would relocate the product. -->
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"
-                     Condition="NOT WixBundleInstalled" />
+        <!-- INSTALLFOLDER is an input to every install-shaped action, never an
+             output of it (Bug 06): InstallFolder holds the folder this machine's
+             installation recorded, or the Program Files default on a clean
+             machine, so passing it here makes the bundle and the MSI agree by
+             construction. Gating it on NOT WixBundleInstalled let the compiled
+             default reach the MSI during a version-to-version upgrade - that
+             variable is 0 in an upgrade - which relocated the product. -->
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
         <MsiProperty Name="INSTALLDESKTOPSHORTCUT" Value="[InstallDesktopShortcut]" />
         <!-- Tell the MSI it is driven by this bundle (Bug 04). The MSI retires
              leftover registrations a bare MSI install cannot own; under the
