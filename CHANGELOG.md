@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- An installation made from the MSI shows the DbClone icon in *Settings > Apps*: the package now tells Windows Installer which icon the entry uses, so the entry no longer falls back to the generic installer figure and looks like an installation made with the Setup exe.
 - Installing from the MSI over a version that was installed with the Setup exe leaves one entry in *Settings > Apps* and one folder holding one version's files: the older version's leftover registration is retired through its own uninstaller, so its entry and its `Package Cache` copy leave together, and a pre-WiX Inno Setup installation is retired through its own uninstaller as well, before the new files are written. The leftover Setup-exe entry is retired once, after the new installation has finished — never during an uninstall or a repair, and never when a Setup-exe install is doing the work, because the bundle retires its own predecessor.
 
 ## [1.5.2] - 2026-12-09
