@@ -66,10 +66,12 @@
     <Property Id="DBCLONEBUNDLEINSTALL" Secure="yes" />
 
     <!-- Detect a legacy Inno Setup install (same AppId as the MSI UpgradeCode).
-         When found and this is a fresh install, pre-fill INSTALLFOLDER with the
-         old location so standalone runs upgrade in place. When running via the
-         bundle, INSTALLFOLDER is passed on the command line and wins instead
-         (command-line properties are not overwritten by SetProperty). -->
+         When found and this is a fresh install, fill INSTALLFOLDER with the old
+         location so a standalone run that names no folder upgrades in place. A
+         folder that is already set wins: the bundle passes the folder its wizard
+         chose on the command line and a standalone wizard fills the property on
+         its folder page, so NOT INSTALLFOLDER keeps this action from moving an
+         installation its caller has already located. -->
     <Property Id="INNOINSTALLLOCATION" Secure="yes">
       <RegistrySearch Id="InnoInstallPath"
                       Root="HKLM"
@@ -82,7 +84,7 @@
                  Value="[INNOINSTALLLOCATION]"
                  After="AppSearch"
                  Sequence="first"
-                 Condition="INNOINSTALLLOCATION AND NOT Installed" />
+                 Condition="INNOINSTALLLOCATION AND NOT INSTALLFOLDER AND NOT Installed" />
 
     <!-- The same record's uninstaller, used to retire that installation (Bug 04,
          D8). It runs before this package writes its files, because the record is

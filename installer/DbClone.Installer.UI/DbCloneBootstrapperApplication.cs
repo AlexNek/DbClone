@@ -234,12 +234,13 @@ public sealed class DbCloneBootstrapperApplication : BootstrapperApplication
         var log = Path.Combine(Path.GetTempPath(), "dbclone-relaunch.log");
         try
         {
-            var folder = engine.GetVariableString("InstallFolder");
-            // InstallFolder is declared Type="formatted", so GetVariableString
-            // can return an unresolved literal (e.g. "[ProgramFiles64Folder]DbClone");
-            // FormatString resolves any [..] placeholders against current variables.
-            if (!string.IsNullOrEmpty(folder))
-                folder = engine.FormatString(folder) ?? folder;
+            // Expand the reference instead of formatting the value just read:
+            // Burn resolves a formatted variable's own value when the reference is
+            // expanded, while a path the bundle's registry search wrote is stored
+            // as a plain string and comes back untouched. Formatting the text here
+            // would read brackets in a folder name ("D:\Apps\DbClone [Tools]")
+            // as variable references and relaunch from a path that does not exist.
+            var folder = engine.FormatString("[InstallFolder]");
 
             var exePath = string.IsNullOrEmpty(folder)
                               ? ""

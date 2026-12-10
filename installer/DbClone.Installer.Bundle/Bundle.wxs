@@ -40,13 +40,16 @@
          only a legacy Inno installation has no such value and keeps the Inno
          path, and a machine carrying both takes the recorded value. Like the
          search above, this one only sets the variable when the value exists, so
-         a clean machine keeps the formatted default below. -->
+         a clean machine keeps the formatted default below. The registry view is
+         left at its default so the search matches this bundle's bitness, which is
+         the bitness of the package that wrote the value: an x86 package writes it
+         into the 32-bit view (WOW6432Node), which a forced 64-bit search misses and
+         answers with the compiled default - the relocation this search prevents. -->
     <util:RegistrySearch
       Id="RecordedInstallPath"
       Root="HKLM"
       Key="Software\DbClone"
       Value="InstallPath"
-      Bitness="always64"
       After="InnoInstallPath"
       Variable="InstallFolder" />
 

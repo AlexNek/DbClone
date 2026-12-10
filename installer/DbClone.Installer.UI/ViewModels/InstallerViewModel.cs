@@ -523,14 +523,15 @@ public sealed partial class InstallerViewModel : ObservableObject
             // up instead of always defaulting to Program Files.
             try
             {
-                var resolved = _engine.GetVariableString("InstallFolder");
+                // Expand the reference, not the value: the declared default is a
+                // formatted string that Burn resolves when the reference is expanded,
+                // while a path the searches wrote is a plain string handed back
+                // untouched - so a folder named with brackets ("D:\Apps\DbClone
+                // [Tools]") is used as the path it is instead of being read as a set
+                // of variable references, which would point at a folder without them.
+                var resolved = _engine.FormatString("[InstallFolder]");
                 if (!string.IsNullOrWhiteSpace(resolved))
                 {
-                    // InstallFolder is declared Type="formatted" in the bundle,
-                    // so GetVariableString can return the unresolved literal
-                    // (e.g. "[ProgramFiles64Folder]DbClone"); FormatString
-                    // resolves any [..] placeholders against current variables.
-                    resolved = _engine.FormatString(resolved) ?? resolved;
                     InstallFolder = resolved.TrimEnd('\\');
                 }
             }
