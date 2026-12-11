@@ -5,8 +5,9 @@
 # results folder the sandbox mapped writable, and calls `installer\Test-InstallerState.ps1`. It decides
 # nothing the runner decides: the guard, the modes and the assert vocabulary are the runner's.
 #
-# The sandbox has one mapped folder and no second drive, so it runs `M1`–`M6` only — `M7`, `M8` and
-# `M9` need `D:` and are CI-only (plan `D4`).
+# The sandbox maps one repository folder and one results folder, so it runs the six cases that install into
+# the product's own folder. The cases that install into a folder the operator names cannot run here, and
+# the wrapper refuses them (plan `D4`).
 
 param(
     [string[]]$Case = @(),
@@ -18,10 +19,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# The case is requested without editing the `.wsb`: a `case.txt` in the results folder holding one line
-# (`M4`, or `M1,M6`). With neither a parameter nor that file, the pair `M1,M6` runs, which is the pair
-# `M6` requires (`D5`).
-$requested = @($Case | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+# The case is requested without editing the `.wsb`: a `case.txt` in the results folder holding one line of
+# names (`custom install folder`, or the clean install and its uninstall separated by a comma). With neither
+# a parameter nor that file, that pair runs, because the uninstall requires it (`D5`).
+$requested = @($Case | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($requested.Count -eq 0) {
     $requestFile = Join-Path $OutDir "case.txt"
     if (Test-Path -LiteralPath $requestFile -PathType Leaf) {
@@ -29,11 +30,25 @@ if ($requested.Count -eq 0) {
         if ($firstLine) { $requested = @($firstLine -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     }
 }
-if ($requested.Count -eq 0) { $requested = @("M1", "M6") }
+if ($requested.Count -eq 0) { $requested = @("clean MSI install, then read it", "uninstall after a clean install leaves nothing") }
 
-$needsSecondDrive = @($requested | Where-Object { $_ -in @("M7", "M8", "M9") })
-if ($needsSecondDrive.Count -gt 0) {
-    Write-Host "Windows Sandbox has no second drive: M7, M8 and M9 are CI-only (asked: $($needsSecondDrive -join ', '))." -ForegroundColor Red
+# The runner owns the case table; this list repeats only the cases that install into a folder the operator
+# names, because the wrapper has to refuse them before the runner is called. Both spellings are here: the
+# names a run prints, and the plan's references, which the runner still resolves.
+$hostOnly = @("M7", "custom install folder",
+    "M8", "an update keeps the custom folder",
+    "M9", "the downgrade control")
+$refused = @($requested | Where-Object {
+        $asked = $_
+        # Either direction counts: a full name contains a shortened request, and a shortened name is
+        # contained in the full one.
+        @($hostOnly | Where-Object {
+                $_.IndexOf($asked, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $asked.IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            }).Count -gt 0
+    })
+if ($refused.Count -gt 0) {
+    Write-Host "Windows Sandbox has no folder of its own to offer, and these install into a folder you name — run them on a host, not here: $($refused -join ' | ')." -ForegroundColor Red
     exit 1
 }
 

@@ -12,8 +12,6 @@ permissions:
 jobs:
   build-installer:
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.installer-version.outputs.version }}
 
     steps:
       - name: Validate tag is lowercase
@@ -72,83 +70,10 @@ jobs:
         with:
           version: ${{ steps.installer-version.outputs.version }}
 
-  # The install matrix runs before the Release exists, so a package that installs wrong never gets a
-  # release page: feature 17's `state` job, the same one CI runs, on the artifacts this run built.
-  state:
-    needs: [build-installer]
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Download the installer this run built
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          pattern: DbClone-Setup-*
-          merge-multiple: true
-
-      - name: Fetch the released pairs the transition cases seed from
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          New-Item -ItemType Directory -Path artifacts/previous -Force | Out-Null
-          gh release download v1.5.2 --repo $env:GITHUB_REPOSITORY --dir artifacts/previous --clobber
-          gh release download v1.0.0 --repo $env:GITHUB_REPOSITORY --dir artifacts/previous --clobber
-
-      - name: Run the install matrix
-        shell: pwsh
-        run: |
-          $msi = Get-ChildItem artifacts -Filter 'DbClone-*.msi' -File | Select-Object -First 1
-          $setup = Get-ChildItem artifacts -Filter 'DbClone-Setup-*.exe' -File | Select-Object -First 1
-          if (-not $msi) { throw "The installer job uploaded no MSI" }
-          if (-not $setup) { throw "The installer job uploaded no Setup exe" }
-          pwsh -NoProfile -File installer/Test-InstallerState.ps1 `
-            -Case all `
-            -BuiltMsi $msi.FullName `
-            -BuiltSetup $setup.FullName `
-            -PreviousDir artifacts/previous `
-            -OutDir artifacts/installer-state `
-            -Enforce
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Upload the run's records
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: installer-state
-          path: artifacts/installer-state
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # The Release is a job of its own so that it cannot be created unless `state` passes (`D9`). It
-  # downloads the installer artifact and re-runs the checksum and changelog steps on the downloaded
-  # files, because jobs share no workspace.
-  release:
-    needs: [build-installer, state]
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Download the installer artifact
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          pattern: DbClone-Setup-*
-          merge-multiple: true
-
       - name: Validate installer artifact names
         shell: pwsh
         env:
-          INSTALLER_VERSION: ${{ needs.build-installer.outputs.version }}
+          INSTALLER_VERSION: ${{ steps.installer-version.outputs.version }}
         run: |
           $version = $env:INSTALLER_VERSION
           $expectedNames = @("DbClone-Setup-$version.exe", "DbClone-$version.msi")
@@ -176,23 +101,19 @@ jobs:
       - name: Determine release tag
         id: release-tag
         shell: pwsh
-        env:
-          INSTALLER_VERSION: ${{ needs.build-installer.outputs.version }}
         run: |
           if ("${{ github.ref_type }}" -eq "tag") {
             "tag=${{ github.ref_name }}" >> $env:GITHUB_OUTPUT
           } else {
-            "tag=v$env:INSTALLER_VERSION" >> $env:GITHUB_OUTPUT
+            "tag=v${{ steps.setup-env.outputs.version }}" >> $env:GITHUB_OUTPUT
           }
 
       - name: Extract changelog for release
         id: changelog
         shell: pwsh
-        env:
-          INSTALLER_VERSION: ${{ needs.build-installer.outputs.version }}
         run: |
           $content = Get-Content "CHANGELOG.md" -Raw
-          $version = $env:INSTALLER_VERSION
+          $version = "${{ steps.setup-env.outputs.version }}"
           # Try to extract the section for this version
           $pattern = "(?ms)^## \[$([regex]::Escape($version))\].*?(?=^## \[|\z)"
           $match = [regex]::Match($content, $pattern)

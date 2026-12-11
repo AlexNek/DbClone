@@ -1,22 +1,29 @@
 # Test-InstallerState.ps1 — the install matrix (feature 17, plan `D4`–`D9`)
 #
-# Installs the artifacts and reads the machine, on a disposable runner only. Two runners, one script:
-# CI's `state` job (a `windows-latest` runner, which has the `D:` scratch volume) and a Windows Sandbox
-# (see `installer/WindowsSandbox/`). This machine is never a test bed: `D4`'s guard refuses a machine
-# that still carries DbClone state unless `-Force` is given.
+# Installs the artifacts and reads the machine, on a disposable runner only: a Windows Sandbox (see
+# `installer/WindowsSandbox/`) or an operator-supplied machine that nobody minds losing. This machine is
+# never a test bed: `D4`'s guard refuses a machine that still carries DbClone state unless `-Force` is
+# given.
 #
-#   .\Test-InstallerState.ps1 -Case M1,M6 -BuiltMsi ..\artifacts\DbClone-2.1.0.msi -Enforce
+#   .\Test-InstallerState.ps1 -List
+#   .\Test-InstallerState.ps1 -Case "clean MSI install, then read it" -BuiltMsi ..\artifacts\DbClone-2.1.0.msi -Enforce
 #   .\Test-InstallerState.ps1 -Case all -BuiltMsi <msi> -BuiltSetup <exe> -PreviousDir ..\artifacts\previous -Enforce
-#   .\Test-InstallerState.ps1 -Case M4 -BuiltMsi <msi> -PreviousSetup <DbClone-Setup-1.5.2.exe> -Report
+#   .\Test-InstallerState.ps1 -Case "an update keeps the custom folder" -BuiltMsi <msi> -BuiltSetup <exe> -TransitionFolder C:\DbCloneTest -Report
+#   .\Test-InstallerState.ps1 -Case "previous MSI upgraded by the built MSI" -BuiltMsi <msi> -SeedFolder C:\DbClonePrev -Report
+#
+# A case is named by its description: that is what a run prints and what `-Case` takes (a piece of it is
+# enough when it names one case). The plan's table calls the same cases `M1`-`M9`; those references cannot
+# be renamed, so they stay in the record's file name and its `case` field — where a run is matched back to
+# the table — and nowhere a person reads.
 #
 # Every case is a count or an exact value, and `D2`'s one-spelling rule is applied to every path it
 # compares: one trailing backslash trimmed. A case ends by returning the machine to `D4`'s clean state.
 #
 # Modes (`D9`): a case is `enforce` only when it is registered that way in the table below AND
 # `-Enforce` is given; `-Report` records and never exits 1. The table registers every case as `report`
-# today, because a baseline is written from a passing run and no run has happened yet, and because
-# `M4`, `M8` and `M9` wait for a change outside this folder (`bugs/04`, `bugs/06`). The comment on each
-# row names the phase that flips it.
+# today, because a baseline is written from a passing run and no run has happened yet, and because the
+# bundle-seeded transition and the downgrade control wait for a change outside this folder (`bugs/04`,
+# `bugs/06`). The comment on each row names the phase that flips it.
 
 param(
     [string[]]$Case = @(),
@@ -25,7 +32,11 @@ param(
     [string]$PreviousMsi = "",
     [string]$PreviousSetup = "",
     [string]$PreviousDir = "",
+    [string]$CustomFolder = "",
+    [string]$TransitionFolder = "",
+    [string]$SeedFolder = "",
     [string]$OutDir = "",
+    [switch]$List,
     [switch]$Enforce,
     [switch]$Report,
     [switch]$WriteBaseline,
@@ -49,34 +60,66 @@ $script:RebootExitCodes = @(0, 3010, 1641)
 
 $script:ProductRoot = Join-Path $env:ProgramFiles "DbClone"
 $script:DefaultStartMenu = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\DbClone"
-$script:SecondDriveRoot = "D:\Test"
-$script:TransitionRoot = "D:\DbCloneTest"
-$script:SeedRoot = "C:\DbClonePrev"
+
+# The folders a case installs into are parameters, never constants: a constant names one machine's volumes,
+# and any writable volume is valid. What matters is that the folder is not the product's default one.
+# An empty value fails the case with the switch it needs rather than installing to a guessed path.
+$script:CustomFolder = if ($CustomFolder) { $CustomFolder.TrimEnd("\") } else { "" }
+$script:TransitionFolder = if ($TransitionFolder) { $TransitionFolder.TrimEnd("\") } else { "" }
+$script:SeedFolder = if ($SeedFolder) { $SeedFolder.TrimEnd("\") } else { "" }
 
 if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) "artifacts\installer-state" }
 $script:BaselineDir = Join-Path $PSScriptRoot "tests"
 
 # --- the matrix, and each case's own mode ---------------------------------------------------------
 
+# Two names per case. `Name` is the description — the only name a person reads or types, and the one a line
+# of output carries. `Id` is the plan's table reference: fixed by a table that cannot be renamed, so it is
+# never printed and never needed to run a case. It survives in the record's file name (`<id>.json`) and its
+# `case` field, which is where a report is matched back to the table.
 $script:Cases = @(
-    # Phase 3 flips M1/M2 to `enforce` in the change that records their first passing run's baselines.
-    [ordered]@{ Id = "M1"; Title = "clean MSI"; Mode = "report" },
-    [ordered]@{ Id = "M2"; Title = "clean bundle"; Mode = "report" },
+    # Phase 3 flips the clean-install pair to `enforce` in the change that records their first baselines.
+    [ordered]@{ Id = "M1"; Name = "clean MSI install, then read it"; Mode = "report" },
+    [ordered]@{ Id = "M2"; Name = "clean bundle install, then read it"; Mode = "report" },
     # Phase 4: a transition case runs only where the built version is above its seed (D5's ordering).
-    [ordered]@{ Id = "M3"; Title = "MSI over MSI"; Mode = "report" },
+    [ordered]@{ Id = "M3"; Name = "previous MSI upgraded by the built MSI"; Mode = "report" },
     # Stays `report` until bugs/04's remedy matches the bundle row by its provider key (E22, D9).
-    [ordered]@{ Id = "M4"; Title = "bundle over MSI"; Mode = "report" },
-    [ordered]@{ Id = "M5"; Title = "same version twice"; Mode = "report" },
-    [ordered]@{ Id = "M6"; Title = "uninstall, of M1's payload"; Mode = "report" },
-    [ordered]@{ Id = "M7"; Title = "custom folder"; Mode = "report" },
+    [ordered]@{ Id = "M4"; Name = "bundle-seeded machine, then the built MSI"; Mode = "report" },
+    [ordered]@{ Id = "M5"; Name = "the same MSI installed twice"; Mode = "report" },
+    [ordered]@{ Id = "M6"; Name = "uninstall after a clean install leaves nothing"; Mode = "report" },
+    [ordered]@{ Id = "M7"; Name = "custom install folder"; Mode = "report" },
     # Stays `report` until bugs/06's owed live update is recorded (D9).
-    [ordered]@{ Id = "M8"; Title = "an update keeps the folder"; Mode = "report" },
+    [ordered]@{ Id = "M8"; Name = "an update keeps the custom folder"; Mode = "report" },
     # The recorded control: its failure is the point, so it is never enforced (D8, D9).
-    [ordered]@{ Id = "M9"; Title = "the control for M8"; Mode = "report" }
+    [ordered]@{ Id = "M9"; Name = "the downgrade control (its failure is the result)"; Mode = "report" }
 )
 
-# M1 and M6 are one pair, and the pair runs first (D5, W37): M6's `msiexec /x` is M1's reset.
+# The clean install and its uninstall are one pair, and the pair runs first (D5, W37): the uninstall
+# case's `msiexec /x` is the clean install case's reset.
 $script:Schedule = @("M1", "M6", "M2", "M3", "M4", "M5", "M7", "M8", "M9")
+
+# A request is a description, a piece of one, or — when a run is matched back to the plan's table — a
+# reference. It resolves to one case or to nothing: a piece that names two is refused by name, and the
+# caller says which cases it could have meant.
+function Resolve-CaseRequest([string]$Value) {
+    $needle = $Value.Trim()
+
+    $hits = @($script:Cases | Where-Object { $_.Id -ieq $needle })
+    if ($hits.Count -eq 0) { $hits = @($script:Cases | Where-Object { $_.Name -ieq $needle }) }
+    if ($hits.Count -eq 0 -and $needle) {
+        $hits = @($script:Cases | Where-Object { $_.Name.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    }
+
+    if ($hits.Count -eq 1) { return [string]$hits[0].Id }
+
+    if ($hits.Count -eq 0) {
+        Write-Host "No case is called '$Value'. -List prints the names." -ForegroundColor Red
+        return ""
+    }
+
+    Write-Host "'$Value' names $($hits.Count) cases — say more: $(($hits | ForEach-Object { $_.Name }) -join ' | ')" -ForegroundColor Red
+    return ""
+}
 
 # --- output ---------------------------------------------------------------------------------------
 
@@ -84,20 +127,26 @@ function Write-Step([string]$message) {
     Write-Host "    $message" -ForegroundColor DarkGray
 }
 
-function Write-CasePass([string]$id, [string]$title) {
-    Write-Host "PASS    $id  $title" -ForegroundColor Green
+function Get-CaseName([string]$id) {
+    $row = @($script:Cases | Where-Object { $_.Id -eq $id }) | Select-Object -First 1
+    if ($row) { return [string]$row.Name }
+    return $id
 }
 
-function Write-CaseReport([string]$id, [string]$title, [string]$detail) {
-    Write-Host "REPORT  $id  $title — $detail" -ForegroundColor Yellow
+function Write-CasePass([string]$id) {
+    Write-Host "PASS    $(Get-CaseName $id)" -ForegroundColor Green
+}
+
+function Write-CaseReport([string]$id, [string]$detail) {
+    Write-Host "REPORT  $(Get-CaseName $id) — $detail" -ForegroundColor Yellow
 }
 
 function Write-CaseFail([string]$id, [string]$rule, [string]$detail) {
-    Write-Host "FAILED  $id  ${rule}: $detail" -ForegroundColor Red
+    Write-Host "FAILED  $(Get-CaseName $id) — ${rule}: $detail" -ForegroundColor Red
 }
 
 function Write-Skip([string]$id, [string]$reason) {
-    Write-Host "SKIP $id — $reason" -ForegroundColor Yellow
+    Write-Host "SKIP    $(Get-CaseName $id) — $reason" -ForegroundColor Yellow
 }
 
 # --- processes and versions -----------------------------------------------------------------------
@@ -255,7 +304,7 @@ function Assert-CleanMachine([string]$Id) {
     $findings = Get-GuardFindings
     if ($findings.Count -eq 0) { return $true }
     if ($Force) {
-        Write-Step "$Id runs over a machine that carries DbClone state (-Force): $($findings -join '; ')"
+        Write-Step "$(Get-CaseName $Id) runs over a machine that carries DbClone state (-Force): $($findings -join '; ')"
         return $true
     }
 
@@ -298,11 +347,11 @@ function Uninstall-Msi([string]$ProductCode) {
 
 function Reset-Machine([string]$Id) {
     foreach ($line in $script:BundleUninstall) {
-        Write-Step "$Id reset: the bundle's own uninstaller"
+        Write-Step "$(Get-CaseName $Id) reset: the bundle's own uninstaller"
         $null = Invoke-Process "cmd.exe" "/c `"$line`""
     }
     foreach ($code in $script:Uninstall) {
-        Write-Step "$Id reset: msiexec /x $code"
+        Write-Step "$(Get-CaseName $Id) reset: msiexec /x $code"
         $null = Uninstall-Msi $code
     }
 
@@ -427,16 +476,25 @@ function Invoke-M3 {
         return "skipped"
     }
 
+    if (-not $script:SeedFolder) {
+        Write-CaseFail $id "folder" "pass -SeedFolder <folder for the previous MSI>; nothing installs to a guessed path"
+        return "failed"
+    }
+    if (-not (Test-FolderExists (Split-Path -Qualifier $script:SeedFolder))) {
+        Write-CaseFail $id "folder" "$($script:SeedFolder)'s volume does not exist"
+        return "failed"
+    }
+
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:SeedRoot)"
+    $code = Install-Msi $seed "INSTALLFOLDER=$($script:SeedFolder)"
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
     }
     Add-InstalledProduct $seed
 
-    $seedState = Get-State @($script:ProductRoot, $script:SeedRoot)
+    $seedState = Get-State @($script:ProductRoot, $script:SeedFolder)
     $seedCache = Get-RegisteredProducts $seedState
 
     $code = Install-Msi $BuiltMsi
@@ -446,9 +504,9 @@ function Invoke-M3 {
     }
     Add-InstalledProduct $BuiltMsi
 
-    $state = Get-State @($script:ProductRoot, $script:SeedRoot)
+    $state = Get-State @($script:ProductRoot, $script:SeedFolder)
     $rows = Get-RegisteredProducts $state
-    $seedEntry = Get-PayloadEntry $state $script:SeedRoot
+    $seedEntry = Get-PayloadEntry $state $script:SeedFolder
     $payloads = @($state.payload | Where-Object { $_.exists })
     $seedCacheRows = @($state.installerCache | Where-Object { $_.productKey -in @($seedCache.productKey) })
 
@@ -457,7 +515,7 @@ function Invoke-M3 {
     Assert-Observed "payloads" $payloads.Count 1
     Assert-Observed "seedRootExists" ([bool]($seedEntry -and $seedEntry.exists)) $false
     Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:ProductRoot) $true
-    Assert-Observed "foldersNamingSeed" (Get-FolderCountUnder $state.folders $script:SeedRoot) 0
+    Assert-Observed "foldersNamingSeed" (Get-FolderCountUnder $state.folders $script:SeedFolder) 0
     Assert-Observed "seedCacheRows" $seedCacheRows.Count 0
 
     return "installed"
@@ -598,26 +656,30 @@ function Invoke-M6 {
 function Invoke-M7 {
     $id = "M7"
 
-    if (-not (Test-FolderExists (Split-Path -Qualifier $script:SecondDriveRoot))) {
-        Write-CaseFail $id "drive" "$($script:SecondDriveRoot) needs a second volume; this case is CI-only (D4)"
+    if (-not $script:CustomFolder) {
+        Write-CaseFail $id "folder" "pass -CustomFolder <folder on any writable volume>; nothing installs to a guessed path"
+        return "failed"
+    }
+    if (-not (Test-FolderExists (Split-Path -Qualifier $script:CustomFolder))) {
+        Write-CaseFail $id "folder" "$($script:CustomFolder)'s volume does not exist"
         return "failed"
     }
 
     if (-not (Assert-CleanMachine $id)) { return "failed" }
-    $code = Install-Msi $BuiltMsi "INSTALLFOLDER=$($script:SecondDriveRoot)"
+    $code = Install-Msi $BuiltMsi "INSTALLFOLDER=$($script:CustomFolder)"
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "msiexec /i returned $code"
         return "failed"
     }
     Add-InstalledProduct $BuiltMsi
 
-    $state = Get-State @($script:SecondDriveRoot)
-    $entry = Get-PayloadEntry $state $script:SecondDriveRoot
+    $state = Get-State @($script:CustomFolder)
+    $entry = Get-PayloadEntry $state $script:CustomFolder
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
-    Assert-Observed "payloadRoot" $script:SecondDriveRoot $null
+    Assert-Observed "payloadRoot" $script:CustomFolder $null
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $true
-    Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:SecondDriveRoot) $true
+    Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:CustomFolder) $true
     Assert-Observed "registrations" (Get-RegisteredProducts $state).Count 1
 
     return "installed"
@@ -649,13 +711,17 @@ function Invoke-M8 {
         return "skipped"
     }
 
-    if (-not (Test-FolderExists (Split-Path -Qualifier $script:TransitionRoot))) {
-        Write-CaseFail $id "drive" "$($script:TransitionRoot) needs a second volume; this case is CI-only (D4)"
+    if (-not $script:TransitionFolder) {
+        Write-CaseFail $id "folder" "pass -TransitionFolder <folder on any writable volume>; nothing installs to a guessed path"
+        return "failed"
+    }
+    if (-not (Test-FolderExists (Split-Path -Qualifier $script:TransitionFolder))) {
+        Write-CaseFail $id "folder" "$($script:TransitionFolder)'s volume does not exist"
         return "failed"
     }
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionRoot)"
+    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionFolder)"
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
@@ -668,7 +734,7 @@ function Invoke-M8 {
         Write-CaseFail $id "install" "$(Split-Path -Leaf $BuiltSetup) returned $code"
         return "failed"
     }
-    $state = Get-State @($script:ProductRoot, $script:TransitionRoot)
+    $state = Get-State @($script:ProductRoot, $script:TransitionFolder)
     Add-InstalledBundle $state
 
     $visible = Get-VisibleRows $state
@@ -678,20 +744,20 @@ function Invoke-M8 {
     $relaunch = ([string]$state.relaunch.folder).TrimEnd("\")
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
-    $transitionEntry = Get-PayloadEntry $state $script:TransitionRoot
-    Assert-Observed "payloadRoot" $script:TransitionRoot $null
+    $transitionEntry = Get-PayloadEntry $state $script:TransitionFolder
+    Assert-Observed "payloadRoot" $script:TransitionFolder $null
     Assert-Observed "payloadExists" ([bool]($transitionEntry -and $transitionEntry.exists)) $true
     Assert-Observed "payloads" $payloads.Count 1
     Assert-Observed "defaultRootExists" ([bool]($defaultEntry -and $defaultEntry.exists)) $false
-    Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:TransitionRoot) $true
+    Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:TransitionFolder) $true
     Assert-Observed "foldersNamingDefault" (Get-FolderCountUnder $state.folders $script:ProductRoot) 0
     Assert-Observed "visibleRegistrations" $visible.Count 1
     Assert-Observed "markerInstallPath" $marker $null
     Assert-Observed "relaunchFolder" $relaunch $null
 
-    # M8's own cleanup runs before the reset: a process the run started is not the prohibition on
-    # uninstalling what the run did not install (W40).
-    Stop-StartedExecutable $script:TransitionRoot
+    # The custom-folder update's own cleanup runs before the reset: a process the run started is not the
+    # prohibition on uninstalling what the run did not install (W40).
+    Stop-StartedExecutable $script:TransitionFolder
 
     return "installed"
 }
@@ -717,13 +783,17 @@ function Invoke-M9 {
         return "skipped"
     }
 
-    if (-not (Test-FolderExists (Split-Path -Qualifier $script:TransitionRoot))) {
-        Write-CaseFail $id "drive" "$($script:TransitionRoot) needs a second volume; this case is CI-only (D4)"
+    if (-not $script:TransitionFolder) {
+        Write-CaseFail $id "folder" "pass -TransitionFolder <folder on any writable volume>; nothing installs to a guessed path"
+        return "failed"
+    }
+    if (-not (Test-FolderExists (Split-Path -Qualifier $script:TransitionFolder))) {
+        Write-CaseFail $id "folder" "$($script:TransitionFolder)'s volume does not exist"
         return "failed"
     }
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionRoot)"
+    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionFolder)"
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
@@ -736,7 +806,7 @@ function Invoke-M9 {
         Write-CaseFail $id "install" "$(Split-Path -Leaf $control) returned $code"
         return "failed"
     }
-    $state = Get-State @($script:ProductRoot, $script:TransitionRoot)
+    $state = Get-State @($script:ProductRoot, $script:TransitionFolder)
     Add-InstalledBundle $state
 
     $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
@@ -789,6 +859,7 @@ function Write-RunRecord([string]$Id, $Mode, [string]$Outcome, $Identity, $Basel
 
     $record = [ordered]@{
         case         = $Id
+        name         = (Get-CaseName $Id)
         mode         = $Mode
         outcome      = $Outcome
         startedUtc   = $script:CaseStarted
@@ -806,6 +877,7 @@ function Write-RunRecord([string]$Id, $Mode, [string]$Outcome, $Identity, $Basel
 function Save-Baseline([string]$Id, $Identity) {
     $baseline = [ordered]@{
         case      = $Id
+        name      = (Get-CaseName $Id)
         written   = (Get-Date).ToUniversalTime().ToString("o")
         structure = $script:Observations
         identity  = $Identity
@@ -821,22 +893,28 @@ function Save-Baseline([string]$Id, $Identity) {
 
 # --- the run --------------------------------------------------------------------------------------
 
-$selected = @($Case | Where-Object { $_ })
-# `pwsh -File` hands `-Case M1,M6` over as one string, so a comma-separated list is accepted too.
-$selected = @($selected | ForEach-Object { $_ -split "," } | Where-Object { $_ })
-if ($selected.Count -eq 0 -or $selected -contains "all") {
+$requested = @($Case | Where-Object { $_ })
+# `pwsh -File` hands `-Case "a,b"` over as one string, so a comma-separated list is accepted too.
+$requested = @($requested | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+if ($List) {
+    # `$case` is the typed parameter, not a loop variable: reusing it here would coerce each row to a string.
+    foreach ($row in $script:Cases) { Write-Host "  $($row.Name)" }
+    exit 0
+}
+
+if ($requested.Count -eq 0 -or $requested -contains "all") {
     $selected = $script:Schedule
 }
 else {
-    $ordered = New-Object System.Collections.ArrayList
-    foreach ($id in $script:Schedule) { if ($selected -contains $id) { [void]$ordered.Add($id) } }
-    foreach ($id in $selected) {
-        if ($script:Schedule -notcontains $id) {
-            Write-Host "Unknown case '$id' (known: $($script:Schedule -join ', '))." -ForegroundColor Red
-            exit 1
-        }
+    $wanted = New-Object System.Collections.ArrayList
+    foreach ($value in $requested) {
+        $resolved = Resolve-CaseRequest $value
+        if (-not $resolved) { exit 1 }
+        if (-not $wanted.Contains($resolved)) { [void]$wanted.Add($resolved) }
     }
-    $selected = $ordered.ToArray()
+    # The order is the schedule's, never the order the operator typed (D5: the reset pair runs first).
+    $selected = @($script:Schedule | Where-Object { $wanted -contains $_ })
 }
 
 if (-not $BuiltMsi -or -not (Test-FileExists $BuiltMsi)) {
@@ -845,13 +923,13 @@ if (-not $BuiltMsi -or -not (Test-FileExists $BuiltMsi)) {
 }
 
 if (($selected -contains "M2" -or $selected -contains "M8") -and (-not $BuiltSetup -or -not (Test-FileExists $BuiltSetup))) {
-    Write-Host "M2 and M8 install the bundle, so they need -BuiltSetup <file> (D6)." -ForegroundColor Red
+    Write-Host "The clean bundle install and the custom-folder update install the bundle, so they need -BuiltSetup <file> (D6)." -ForegroundColor Red
     exit 1
 }
 
-Write-Host "Installer state matrix: $($selected -join ', ') — mode $(if ($Enforce) { 'enforce' } else { 'report' })" -ForegroundColor Cyan
+Write-Host "Installer state matrix: $($selected.Count) case(s) — mode $(if ($Enforce) { 'enforce' } else { 'report' })" -ForegroundColor Cyan
 
-# M6 only runs as M1's pair; its premise is M1's installation (D5, W37).
+# The uninstall case only runs as the clean install's pair; its premise is that installation (D5, W37).
 $script:M1Ran = $false
 $script:M1ProductCode = ""
 $script:CaseStarted = ""
@@ -865,7 +943,7 @@ foreach ($id in $selected) {
 
     Reset-Observations
     $script:CaseStarted = (Get-Date).ToUniversalTime().ToString("o")
-    Write-Host "`n--- $id  $($info.Title)  [$mode]" -ForegroundColor Cyan
+    Write-Host "`n--- $($info.Name)  [$mode]" -ForegroundColor Cyan
 
     $builtIdentity = if ($id -in @("M1", "M3", "M4", "M5", "M6", "M7")) { Get-PackageIdentity $BuiltMsi } else { Get-PackageIdentity $BuiltSetup }
     $identity = [ordered]@{ built = $builtIdentity }
@@ -886,7 +964,8 @@ foreach ($id in $selected) {
             $script:M1ProductCode = (Get-PackageState -MsiPath $BuiltMsi).productCode
         }
 
-        # M1 and M6 are one pair: M6's uninstall is M1's reset, so M1 does not reset (D5).
+        # The clean install and its uninstall are one pair: the uninstall is the reset, so the install case
+        # does not reset (D5).
         if (-not $paired -and $id -ne "M6") {
             if (-not (Reset-Machine $id)) { $outcome = "failed" }
         }
@@ -909,7 +988,7 @@ foreach ($id in $selected) {
     Compare-Baseline $id $baseline $identity
 
     if ($script:Mismatches.Count -eq 0) {
-        Write-CasePass $id $info.Title
+        Write-CasePass $id
         if ($WriteBaseline) { Save-Baseline $id $identity }
         Write-RunRecord $id $mode "passed" $identity $baseline
         continue
@@ -921,11 +1000,14 @@ foreach ($id in $selected) {
         $enforcedFailure = $true
     }
     else {
-        Write-CaseReport $id $info.Title ($script:Mismatches -join '; ')
+        Write-CaseReport $id ($script:Mismatches -join '; ')
     }
     Write-RunRecord $id $mode "reported" $identity $baseline
 }
 
 Write-Host "`nInstaller state matrix finished: $($selected.Count) case(s), $($failed.Count) failed." -ForegroundColor Cyan
+if ($failed.Count -gt 0) {
+    Write-Host "  failed: $(($failed | ForEach-Object { Get-CaseName $_ }) -join ' | ')" -ForegroundColor Red
+}
 if ($enforcedFailure) { exit 1 }
 exit 0
