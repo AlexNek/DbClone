@@ -1,11 +1,11 @@
-# Run-Case.ps1 — the Windows Sandbox entry point for the install matrix (feature 17, plan `D4`)
+﻿# Run-Case.ps1 — the Windows Sandbox entry point for the install matrix (feature 17, plan `D4`)
 #
 # `installer-state.wsb` runs this from its `LogonCommand` on a host the operator declares disposable.
 # It resolves the built pair inside the repository the sandbox mapped read-only, records into the
 # results folder the sandbox mapped writable, and calls `installer\Test-InstallerState.ps1`. It decides
 # nothing the runner decides: the guard, the modes and the assert vocabulary are the runner's.
 #
-# The sandbox maps one repository folder and one results folder, so it runs the six cases that install into
+# The sandbox maps one repository folder and one results folder, so it runs the five cases that install into
 # the product's own folder. The cases that install into a folder the operator names cannot run here, and
 # the wrapper refuses them (plan `D4`).
 
@@ -19,15 +19,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# The case is requested without editing the `.wsb`: a `case.txt` in the results folder holding one line of
-# names (`custom install folder`, or the clean install and its uninstall separated by a comma). With neither
-# a parameter nor that file, that pair runs, because the uninstall requires it (`D5`).
-$requested = @($Case | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# The case is requested without editing the `.wsb`: a `case.txt` in the results folder with one request per
+# line - a case name (`custom install folder`), a piece of one, or an id (`M1`). With neither a parameter
+# nor that file, the clean install and its uninstall run, because the uninstall requires it (`D5`).
+# One request per line, never two names joined by a comma: a case's own name carries a comma
+# (`clean MSI install, then read it`), so a name is forwarded whole and the runner reads a comma as a
+# separator only in a value that is no case name of its own. Every value is forwarded as it was written.
+$requested = @($Case | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($requested.Count -eq 0) {
     $requestFile = Join-Path $OutDir "case.txt"
     if (Test-Path -LiteralPath $requestFile -PathType Leaf) {
-        $firstLine = Get-Content -LiteralPath $requestFile | Where-Object { $_.Trim() } | Select-Object -First 1
-        if ($firstLine) { $requested = @($firstLine -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        $requested = @(Get-Content -LiteralPath $requestFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     }
 }
 if ($requested.Count -eq 0) { $requested = @("clean MSI install, then read it", "uninstall after a clean install leaves nothing") }
@@ -35,7 +37,8 @@ if ($requested.Count -eq 0) { $requested = @("clean MSI install, then read it", 
 # The runner owns the case table; this list repeats only the cases that install into a folder the operator
 # names, because the wrapper has to refuse them before the runner is called. Both spellings are here: the
 # names a run prints, and the plan's references, which the runner still resolves.
-$hostOnly = @("M7", "custom install folder",
+$hostOnly = @("M3", "previous MSI upgraded by the built MSI",
+    "M7", "custom install folder",
     "M8", "an update keeps the custom folder",
     "M9", "the downgrade control")
 $refused = @($requested | Where-Object {

@@ -48,7 +48,7 @@ function Get-EntryAssembly([System.IO.DirectoryInfo]$Folder) {
 }
 
 function Test-PublishPayload([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
 
     if (-not (Test-Path -LiteralPath $full -PathType Container)) {
         Write-Fail "publish folder '$full' does not exist"
@@ -85,7 +85,7 @@ function Test-PluginPath([string]$Path) {
 }
 
 function Test-MsiPayload([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
 
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         Write-Fail "MSI '$full' does not exist"
@@ -103,7 +103,7 @@ function Test-MsiPayload([string]$Path) {
         # a file is walked through `Directory_Parent` reading `DefaultDir` at every step.
         $directories = @{}
         foreach ($row in @(Read-MsiRows $database "SELECT Directory, Directory_Parent, DefaultDir FROM Directory")) {
-            $directories[$row[0]] = @{ Parent = $row[1]; Name = (Get-LongName $row[2]) }
+            $directories[$row[0]] = @{ Parent = $row[1]; Name = (Get-LongName $row[2] -Directory) }
         }
 
         $components = @{}

@@ -56,7 +56,9 @@ function Get-RelativeInstalledPath([string]$DirectoryKey, $Directories) {
     $guard = 0
 
     while ($key -and $key -ne $script:InstallFolderKey -and $Directories.ContainsKey($key) -and $guard -lt 64) {
-        [void]$segments.Insert(0, $Directories[$key].Name)
+        # `.` names the parent itself, so it is followed but never added as a segment.
+        $name = $Directories[$key].Name
+        if ($name -and $name -ne ".") { [void]$segments.Insert(0, $name) }
         $key = $Directories[$key].Parent
         $guard++
     }
@@ -66,7 +68,7 @@ function Get-RelativeInstalledPath([string]$DirectoryKey, $Directories) {
 
 # Every file the package installs, as a path relative to the folder it installs into.
 function Read-PackagePayload([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "MSI '$full' does not exist"
     }
@@ -78,7 +80,7 @@ function Read-PackagePayload([string]$Path) {
 
         $directories = @{}
         foreach ($row in @(Read-MsiRows $database "SELECT Directory, Directory_Parent, DefaultDir FROM Directory")) {
-            $directories[$row[0]] = @{ Parent = $row[1]; Name = (Get-LongName $row[2]) }
+            $directories[$row[0]] = @{ Parent = $row[1]; Name = (Get-LongName $row[2] -Directory) }
         }
 
         $components = @{}
@@ -110,7 +112,7 @@ function Read-PackagePayload([string]$Path) {
 
 # The publish folder the same run filled, as relative paths.
 function Read-PublishPayload([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
     if (-not (Test-Path -LiteralPath $full -PathType Container)) {
         throw "publish folder '$full' does not exist"
     }
@@ -126,7 +128,7 @@ function Read-PublishPayload([string]$Path) {
 $checks = 0
 $failures = New-Object System.Collections.ArrayList
 
-$fullMsi = [System.IO.Path]::GetFullPath($MsiPath)
+$fullMsi = Get-InputPath $MsiPath
 
 # --- the package's tables, read once -------------------------------------------------------------
 
@@ -177,8 +179,29 @@ $downgradeRows = @($onCode | Where-Object { -not $_[2] })
 if ($upgradeRows.Count -ne 1) {
     [void]$problems.Add("the Upgrade table carries $($upgradeRows.Count) upgrade row(s) on the code, not exactly one")
 }
+else {
+    # The upgrade row is the range it replaces: every version up to the build's, the build's included.
+    $row = $upgradeRows[0]
+    if ($row[2] -ne $productVersion) {
+        [void]$problems.Add("the upgrade row's VersionMax is '$($row[2])', not the product version '$productVersion'")
+    }
+    if (-not ([int]$row[3] -band 512)) {   # 512 = VersionMaxInclusive
+        [void]$problems.Add("the upgrade row's Attributes are '$($row[3])', without the inclusive VersionMax boundary (512)")
+    }
+}
 if ($downgradeRows.Count -ne 1) {
     [void]$problems.Add("the Upgrade table carries $($downgradeRows.Count) downgrade row(s) on the code, not exactly one")
+}
+else {
+    # The downgrade row refuses anything above the build's version, so its bound is exclusive: an
+    # inclusive one would count the build's own version as newer and refuse a same-version re-run.
+    $row = $downgradeRows[0]
+    if ($row[1] -ne $productVersion) {
+        [void]$problems.Add("the downgrade row's VersionMin is '$($row[1])', not the product version '$productVersion'")
+    }
+    if ([int]$row[3] -band 256) {   # 256 = VersionMinInclusive
+        [void]$problems.Add("the downgrade row's Attributes are '$($row[3])', with an inclusive VersionMin boundary (256)")
+    }
 }
 
 if ($problems.Count -gt 0) {
@@ -234,7 +257,7 @@ else {
     if ($row[1] -ne "ProgramFiles6432Folder") {
         [void]$problems.Add("its parent is '$($row[1])', not ProgramFiles6432Folder")
     }
-    $longName = Get-LongName $row[2]
+    $longName = Get-LongName $row[2] -Directory
     if ($longName -cne "DbClone") {
         [void]$problems.Add("its long name is '$longName', not DbClone")
     }

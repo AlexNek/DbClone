@@ -1,4 +1,4 @@
-# Test-InstallerState.ps1 — the install matrix (feature 17, plan `D4`–`D9`)
+﻿# Test-InstallerState.ps1 — the install matrix (feature 17, plan `D4`–`D9`)
 #
 # Installs the artifacts and reads the machine, on a disposable runner only: a Windows Sandbox (see
 # `installer/WindowsSandbox/`) or an operator-supplied machine that nobody minds losing. This machine is
@@ -316,25 +316,28 @@ function Assert-CleanMachine([string]$Id) {
 
 $script:Uninstall = New-Object System.Collections.ArrayList     # captured ProductCodes
 $script:BundleUninstall = New-Object System.Collections.ArrayList # captured bundle uninstall strings
+$script:InstallAttempted = $false                                # did this case start an install at all
 
 function Add-InstalledProduct([string]$MsiPath) {
     $code = (Get-PackageState -MsiPath $MsiPath).productCode
     if ($code) { [void]$script:Uninstall.Add($code) }
 }
 
-function Add-InstalledBundle([string]$State) {
-    foreach ($row in (Get-RegisteredProducts $State)) {
+function Add-InstalledBundle($State) {
+    foreach ($row in @(Get-RegisteredProducts $State)) {
         if ($row.quietUninstallString) { [void]$script:BundleUninstall.Add($row.quietUninstallString) }
     }
 }
 
 function Install-Msi([string]$MsiPath, [string]$Properties = "") {
+    $script:InstallAttempted = $true
     $arguments = "/i `"$($MsiPath)`" /qn /norestart"
     if ($Properties) { $arguments += " $Properties" }
     return (Invoke-Process "msiexec.exe" $arguments)
 }
 
 function Install-Package([string]$Path, [string]$Properties = "") {
+    $script:InstallAttempted = $true
     if ($Path -like "*.msi") { return (Install-Msi $Path $Properties) }
     $arguments = "/quiet /norestart"
     if ($Properties) { $arguments = "$Properties /norestart" }
@@ -410,15 +413,17 @@ function Invoke-M1 {
     $id = "M1"
 
     if (-not (Assert-CleanMachine $id)) { return "failed" }
+    # The product code is captured before the attempt, here and in every case below: an install that fails
+    # can still register the product, and this list is the only thing that can remove it.
+    Add-InstalledProduct $BuiltMsi
     $code = Install-Msi $BuiltMsi
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "msiexec /i returned $code"
         return "failed"
     }
-    Add-InstalledProduct $BuiltMsi
 
     $state = Get-State @($script:ProductRoot)
-    $rows = Get-RegisteredProducts $state
+    $rows = @(Get-RegisteredProducts $state)
     $entry = Get-PayloadEntry $state $script:ProductRoot
     $iconPath = if ($rows.Count -gt 0) { Get-IconPath $rows[0].displayIcon } else { "" }
 
@@ -428,7 +433,7 @@ function Invoke-M1 {
     Assert-Observed "displayIconOutsidePayload" ([bool]($iconPath -and -not $iconPath.StartsWith($script:ProductRoot.TrimEnd("\"), [System.StringComparison]::OrdinalIgnoreCase))) $true
     Assert-Observed "payloadRoot" $script:ProductRoot $null
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $true
-    Assert-Observed "files" (if ($entry) { [int]$entry.fileCount } else { 0 }) $null
+    Assert-Observed "files" $(if ($entry) { [int]$entry.fileCount } else { 0 }) $null
     Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:ProductRoot) $true
     Assert-Observed "exeVersion" (Get-ExecutableVersion $script:ProductRoot) (Get-VersionValue (Get-PackageVersion $BuiltMsi)).ToString()
 
@@ -448,7 +453,7 @@ function Invoke-M2 {
     $state = Get-State @($script:ProductRoot)
     Add-InstalledBundle $state
 
-    $visible = Get-VisibleRows $state
+    $visible = @(Get-VisibleRows $state)
     $iconPath = if ($visible.Count -gt 0) { Get-IconPath $visible[0].displayIcon } else { "" }
     $payloads = @($state.payload | Where-Object { $_.exists })
 
@@ -487,28 +492,30 @@ function Invoke-M3 {
 
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:SeedFolder)"
+    Add-InstalledProduct $seed
+    $code = Install-Msi $seed "INSTALLFOLDER=`"$($script:SeedFolder)`""
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
     }
-    Add-InstalledProduct $seed
 
     $seedState = Get-State @($script:ProductRoot, $script:SeedFolder)
-    $seedCache = Get-RegisteredProducts $seedState
+    # The cached packages the seed left, by key: after the upgrade none of them may remain. Read from
+    # `installerCache`, not from the Apps & features rows, which carry no cache key.
+    $seedCacheKeys = @($seedState.installerCache | ForEach-Object { $_.productKey })
 
+    Add-InstalledProduct $BuiltMsi
     $code = Install-Msi $BuiltMsi
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "msiexec /i returned $code"
         return "failed"
     }
-    Add-InstalledProduct $BuiltMsi
 
     $state = Get-State @($script:ProductRoot, $script:SeedFolder)
-    $rows = Get-RegisteredProducts $state
+    $rows = @(Get-RegisteredProducts $state)
     $seedEntry = Get-PayloadEntry $state $script:SeedFolder
     $payloads = @($state.payload | Where-Object { $_.exists })
-    $seedCacheRows = @($state.installerCache | Where-Object { $_.productKey -in @($seedCache.productKey) })
+    $seedCacheRows = @($state.installerCache | Where-Object { $seedCacheKeys -contains $_.productKey })
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     Assert-Observed "registrations" $rows.Count 1
@@ -553,12 +560,12 @@ function Invoke-M4 {
     $seedRow = @(Get-RegisteredProducts $seeded | Where-Object { $_.bundleProviderKey -ieq $script:BundleProviderKey })
     $seedCachePath = if ($seedRow.Count -gt 0) { $seedRow[0].bundleCachePath } else { "" }
 
+    Add-InstalledProduct $BuiltMsi
     $code = Install-Msi $BuiltMsi
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "msiexec /i returned $code"
         return "failed"
     }
-    Add-InstalledProduct $BuiltMsi
 
     $opened = $false
     $settled = $false
@@ -577,7 +584,7 @@ function Invoke-M4 {
     }
 
     $state = Get-State @($script:ProductRoot)
-    $rows = Get-RegisteredProducts $state
+    $rows = @(Get-RegisteredProducts $state)
     $payloads = @($state.payload | Where-Object { $_.exists })
     $bundleRows = @($rows | Where-Object { $_.bundleProviderKey -ieq $script:BundleProviderKey })
 
@@ -587,7 +594,7 @@ function Invoke-M4 {
     Assert-Observed "bundleRows" $bundleRows.Count 0
     Assert-Observed "retireSettled" $(if ($opened) { $settled } else { "absent" }) $null
     Assert-Observed "retireLineCountDelta" ((Get-RetirePart).lineCount - $reading.lineCount) 0
-    Assert-Observed "seedCacheExists" $(if ($seedCachePath) { Test-FolderExists $seedCachePath } else { $false }) $false
+    Assert-Observed "seedCacheExists" $(if ($seedCachePath) { Test-FileExists $seedCachePath } else { $false }) $false
 
     if ($opened -and -not $settled) {
         Write-CaseFail $id "retire" "the log grew but printed no 'bundle: done' or 'bundle: absent' within $($script:RetireHardBoundSeconds) s"
@@ -602,12 +609,12 @@ function Invoke-M5 {
 
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
+    Add-InstalledProduct $BuiltMsi
     $code = Install-Msi $BuiltMsi
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "the first msiexec /i returned $code"
         return "failed"
     }
-    Add-InstalledProduct $BuiltMsi
 
     $code = Install-Msi $BuiltMsi
     if ($script:RebootExitCodes -notcontains $code) {
@@ -616,12 +623,12 @@ function Invoke-M5 {
     }
 
     $state = Get-State @($script:ProductRoot)
-    $rows = Get-RegisteredProducts $state
+    $rows = @(Get-RegisteredProducts $state)
     $entry = Get-PayloadEntry $state $script:ProductRoot
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     Assert-Observed "registrations" $rows.Count 1
-    Assert-Observed "files" (if ($entry) { [int]$entry.fileCount } else { 0 }) $null
+    Assert-Observed "files" $(if ($entry) { [int]$entry.fileCount } else { 0 }) $null
 
     return "installed"
 }
@@ -645,10 +652,10 @@ function Invoke-M6 {
     $entry = Get-PayloadEntry $state $script:ProductRoot
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
-    Assert-Observed "registrations" (Get-RegisteredProducts $state).Count 0
+    Assert-Observed "registrations" @(Get-RegisteredProducts $state).Count 0
     Assert-Observed "folders" (Get-FolderCountUnder $state.folders $script:ProductRoot) 0
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $false
-    Assert-Observed "cacheRows" (Get-RegisteredProducts $state).Count 0
+    Assert-Observed "cacheRows" @($state.installerCache | Where-Object { $_ }).Count 0
 
     return "installed"
 }
@@ -666,12 +673,12 @@ function Invoke-M7 {
     }
 
     if (-not (Assert-CleanMachine $id)) { return "failed" }
-    $code = Install-Msi $BuiltMsi "INSTALLFOLDER=$($script:CustomFolder)"
+    Add-InstalledProduct $BuiltMsi
+    $code = Install-Msi $BuiltMsi "INSTALLFOLDER=`"$($script:CustomFolder)`""
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "msiexec /i returned $code"
         return "failed"
     }
-    Add-InstalledProduct $BuiltMsi
 
     $state = Get-State @($script:CustomFolder)
     $entry = Get-PayloadEntry $state $script:CustomFolder
@@ -680,7 +687,7 @@ function Invoke-M7 {
     Assert-Observed "payloadRoot" $script:CustomFolder $null
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $true
     Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:CustomFolder) $true
-    Assert-Observed "registrations" (Get-RegisteredProducts $state).Count 1
+    Assert-Observed "registrations" @(Get-RegisteredProducts $state).Count 1
 
     return "installed"
 }
@@ -721,12 +728,12 @@ function Invoke-M8 {
     }
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionFolder)"
+    Add-InstalledProduct $seed
+    $code = Install-Msi $seed "INSTALLFOLDER=`"$($script:TransitionFolder)`""
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
     }
-    Add-InstalledProduct $seed
 
     # The updater's own switches: no /quiet, and /relaunch is what starts the app and logs a line.
     $code = Invoke-Process $BuiltSetup "/passive /norestart /relaunch"
@@ -737,7 +744,7 @@ function Invoke-M8 {
     $state = Get-State @($script:ProductRoot, $script:TransitionFolder)
     Add-InstalledBundle $state
 
-    $visible = Get-VisibleRows $state
+    $visible = @(Get-VisibleRows $state)
     $payloads = @($state.payload | Where-Object { $_.exists })
     $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
     $marker = Get-MarkerValue $state "InstallPath"
@@ -793,12 +800,12 @@ function Invoke-M9 {
     }
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
-    $code = Install-Msi $seed "INSTALLFOLDER=$($script:TransitionFolder)"
+    Add-InstalledProduct $seed
+    $code = Install-Msi $seed "INSTALLFOLDER=`"$($script:TransitionFolder)`""
     if ($script:RebootExitCodes -notcontains $code) {
         Write-Skip $id "predecessor could not install: msiexec /i returned $code"
         return "skipped"
     }
-    Add-InstalledProduct $seed
 
     # No /relaunch, so the control leaves no process behind (W40).
     $code = Install-Package $control "/quiet"
@@ -893,9 +900,22 @@ function Save-Baseline([string]$Id, $Identity) {
 
 # --- the run --------------------------------------------------------------------------------------
 
-$requested = @($Case | Where-Object { $_ })
-# `pwsh -File` hands `-Case "a,b"` over as one string, so a comma-separated list is accepted too.
-$requested = @($requested | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# A case's own name carries a comma (`clean MSI install, then read it`), so a request that is already a
+# complete case name is kept whole; only a value that is no case name is read as a comma-separated
+# list (`pwsh -File` hands `-Case "a,b"` over as one string). Every request then resolves to a case
+# id below, and the id is what the run carries.
+$requested = New-Object System.Collections.ArrayList
+foreach ($value in @($Case | Where-Object { $_ })) {
+    $probe = $value.Trim()
+    if (-not $probe) { continue }
+    $exact = @($script:Cases | Where-Object { $_.Name -ieq $probe -or $_.Id -ieq $probe })
+    if ($exact.Count -gt 0 -or $probe.IndexOf(",") -lt 0) { [void]$requested.Add($probe); continue }
+    foreach ($piece in ($probe -split ",")) {
+        $trimmed = $piece.Trim()
+        if ($trimmed) { [void]$requested.Add($trimmed) }
+    }
+}
+$requested = @($requested)
 
 if ($List) {
     # `$case` is the typed parameter, not a loop variable: reusing it here would coerce each row to a string.
@@ -942,34 +962,64 @@ foreach ($id in $selected) {
     $mode = if ($Report) { "report" } elseif ($Enforce -and $info.Mode -eq "enforce") { "enforce" } else { "report" }
 
     Reset-Observations
+    $script:InstallAttempted = $false
     $script:CaseStarted = (Get-Date).ToUniversalTime().ToString("o")
     Write-Host "`n--- $($info.Name)  [$mode]" -ForegroundColor Cyan
 
-    $builtIdentity = if ($id -in @("M1", "M3", "M4", "M5", "M6", "M7")) { Get-PackageIdentity $BuiltMsi } else { Get-PackageIdentity $BuiltSetup }
-    $identity = [ordered]@{ built = $builtIdentity }
-    if ($id -eq "M3") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousMsi $script:TransitionSeedName) }
-    if ($id -eq "M4") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousSetup $script:ControlSetupName) }
-    if ($id -eq "M8") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousMsi $script:TransitionSeedName) }
-    if ($id -eq "M9") {
-        $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage "" $script:ControlSeedName)
-        $identity.control = Get-PackageIdentity (Resolve-PreviousPackage "" $script:ControlSetupName)
+    # A package the reader cannot open is this case's failure, not the run's: nothing has been installed
+    # yet, so the case is recorded as failed and the loop goes on instead of ending the matrix here.
+    $identity = [ordered]@{}
+    try {
+        $builtIdentity = if ($id -in @("M1", "M3", "M4", "M5", "M6", "M7")) { Get-PackageIdentity $BuiltMsi } else { Get-PackageIdentity $BuiltSetup }
+        $identity = [ordered]@{ built = $builtIdentity }
+        if ($id -eq "M3") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousMsi $script:TransitionSeedName) }
+        if ($id -eq "M4") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousSetup $script:ControlSetupName) }
+        if ($id -eq "M8") { $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage $PreviousMsi $script:TransitionSeedName) }
+        if ($id -eq "M9") {
+            $identity.seed = Get-PackageIdentity (Resolve-PreviousPackage "" $script:ControlSeedName)
+            $identity.control = Get-PackageIdentity (Resolve-PreviousPackage "" $script:ControlSetupName)
+        }
+    }
+    catch {
+        Write-CaseFail $id "identity" $_.Exception.Message
+        [void]$failed.Add($id)
+        if ($mode -eq "enforce") { $enforcedFailure = $true }
+        Write-RunRecord $id $mode "failed" $identity $null
+        continue
     }
 
-    $outcome = & "Invoke-$id"
-    $paired = ($id -eq "M1" -and $selected -contains "M6")
+    $outcome = "failed"
+    try {
+        $outcome = & "Invoke-$id"
+    }
+    catch {
+        Write-CaseFail $id "exception" $_.Exception.Message
+    }
+
+    # The pair only covers an install that succeeded: when M1 fails, M6 has nothing to uninstall and
+    # skips, so M1's own reset has to run.
+    $paired = ($id -eq "M1" -and $selected -contains "M6" -and $outcome -eq "installed")
 
     if ($outcome -eq "installed") {
         if ($id -eq "M1") {
             $script:M1Ran = $true
             $script:M1ProductCode = (Get-PackageState -MsiPath $BuiltMsi).productCode
         }
+        if ($id -eq "M6") { $script:M1Ran = $false }
+    }
 
-        # The clean install and its uninstall are one pair: the uninstall is the reset, so the install case
-        # does not reset (D5).
-        if (-not $paired -and $id -ne "M6") {
+    # Cleanup runs after every case that started an install, whatever it then reported: a failed, thrown
+    # or skipped case has still installed what it captured, and the next case's guard would see it. A case
+    # that never reached an install has nothing to undo, and its own guard already named the state it found.
+    # The clean install and its uninstall are one pair (D5): M6's `/x` is M1's reset.
+    if ($script:InstallAttempted -and -not $paired -and $id -ne "M6") {
+        try {
             if (-not (Reset-Machine $id)) { $outcome = "failed" }
         }
-        if ($id -eq "M6") { $script:M1Ran = $false }
+        catch {
+            Write-CaseFail $id "reset" $_.Exception.Message
+            $outcome = "failed"
+        }
     }
 
     if ($outcome -eq "skipped") {
@@ -984,8 +1034,19 @@ foreach ($id in $selected) {
         continue
     }
 
-    $baseline = Read-Baseline $id
-    Compare-Baseline $id $baseline $identity
+    # The same rule as the identity above: a baseline this run cannot read fails the case, not the run.
+    $baseline = $null
+    try {
+        $baseline = Read-Baseline $id
+        Compare-Baseline $id $baseline $identity
+    }
+    catch {
+        Write-CaseFail $id "baseline" $_.Exception.Message
+        [void]$failed.Add($id)
+        if ($mode -eq "enforce") { $enforcedFailure = $true }
+        Write-RunRecord $id $mode "failed" $identity $null
+        continue
+    }
 
     if ($script:Mismatches.Count -eq 0) {
         Write-CasePass $id

@@ -7,6 +7,21 @@
 #
 # A database is opened by the caller (`$installer.OpenDatabase($path, 0)`) and closed by it too;
 # nothing here owns a COM object.
+#
+# `Get-InputPath` is here because every script in this folder takes paths as the operator typed them,
+# relative to the folder the operator is standing in, and one copy of that rule serves them all.
+
+# A path argument is relative to the PowerShell location. `[System.IO.Path]::GetFullPath($path)` resolves
+# against the *process* working directory instead, and `Set-Location` moves the one without the other: a
+# session started in the repository, then `cd installer`, would look for `..\artifacts\x.msi` beside the
+# repository. This resolves the way every cmdlet in these scripts already does; a rooted path and an
+# empty one come back unchanged, and a path on a drive that does not exist is left for the caller's own
+# "does not exist" check rather than throwing here.
+function Get-InputPath([string]$Path) {
+    if (-not $Path) { return $Path }
+    try { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+    catch { return $Path }
+}
 
 function Read-MsiRows($Database, [string]$Sql) {
     $view = $Database.OpenView($Sql)
@@ -40,11 +55,17 @@ function Read-MsiRows($Database, [string]$Sql) {
     return $rows.ToArray()
 }
 
-# A DefaultDir is `short|long`; the readable name is the part after the bar, or the value itself.
-function Get-LongName([string]$DefaultDir) {
-    $bar = $DefaultDir.LastIndexOf('|')
-    if ($bar -ge 0) { return $DefaultDir.Substring($bar + 1) }
-    return $DefaultDir
+# A directory's `DefaultDir` is `target:source`, each side `short|long`, and a file's `FileName` is
+# `short|long` alone. The readable name is the long part of the target side, or the value itself.
+function Get-LongName([string]$Value, [switch]$Directory) {
+    $name = $Value
+    if ($Directory) {
+        $colon = $name.IndexOf(':')
+        if ($colon -ge 0) { $name = $name.Substring(0, $colon) }
+    }
+    $bar = $name.LastIndexOf('|')
+    if ($bar -ge 0) { return $name.Substring($bar + 1) }
+    return $name
 }
 
 # The directory a component installs into, as a path of DefaultDir long names from the root down.

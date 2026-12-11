@@ -4,7 +4,7 @@
 # MSI each answer for the product's Apps & features entry. This script reads `Bundle.wxs` and a built MSI's
 # tables and checks a table of pairs kept below (feature 17, plan `D7`).
 #
-#   .\Test-InstallerParity.ps1 -MsiPath ..\..\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi
+#   .\Test-InstallerParity.ps1 -MsiPath .\DbClone.Installer.Msi\bin\Release\DbClone.msi
 #   .\Test-InstallerParity.ps1 -MsiPath <file> -BundlePath <Bundle.wxs>
 #
 # Both checks are engine-neutral: no adapter project, dialect name or assembly name is written here.
@@ -47,27 +47,27 @@ $script:ParityPairs = @(
         Bundle        = "MsiProperty INSTALLFOLDER"
         MsiProperty   = "INSTALLFOLDER"
         Unconditional = $true
-        Expectation   = "value-less (no Property row), Secure (reported in SecureCustomProperties), supplied with no Condition"
+        Expectation   = "value-less (no Property row), Secure (reported in SecureCustomProperties), supplied as [InstallFolder] with no Condition"
     },
     [ordered]@{
         Pair          = "recorded install path"
         Bundle        = "RegistrySearch RecordedInstallPath"
         Unconditional = $false
-        Expectation   = "the same INSTALLFOLDER pair: Root=HKLM, Key=Software\DbClone, Value=InstallPath, Variable=InstallFolder, no After, no Bitness"
+        Expectation   = "the same INSTALLFOLDER pair: Root=HKLM, Key=Software\DbClone, Value=InstallPath, Variable=InstallFolder, no After, no Bitness (or default), no Condition, Result=value"
     },
     [ordered]@{
         Pair          = "desktop shortcut"
         Bundle        = "MsiProperty INSTALLDESKTOPSHORTCUT"
         MsiProperty   = "INSTALLDESKTOPSHORTCUT"
         Unconditional = $true
-        Expectation   = "a Property row carrying its default 0"
+        Expectation   = "supplies [InstallDesktopShortcut] with no Condition; the package carries a Property row with its default 0"
     },
     [ordered]@{
         Pair          = "bundle install guard"
         Bundle        = "MsiProperty DBCLONEBUNDLEINSTALL"
         MsiProperty   = "DBCLONEBUNDLEINSTALL"
         Unconditional = $true
-        Expectation   = "value-less (no Property row), Secure (reported in SecureCustomProperties), supplied with no Condition"
+        Expectation   = "value-less (no Property row), Secure (reported in SecureCustomProperties), supplied as 1 with no Condition"
     }
 )
 
@@ -77,7 +77,7 @@ $script:UtilNamespace = "http://wixtoolset.org/schemas/v4/wxs/util"
 # What the bundle declares. Read as XML, not as text: a `MsiProperty` is a declaration with attributes,
 # and a pair the bundle stopped supplying is as much a change as a new one.
 function Read-BundleDeclaration([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "bundle source '$full' does not exist"
     }
@@ -92,8 +92,12 @@ function Read-BundleDeclaration([string]$Path) {
     $bundle = $xml.SelectSingleNode("/wix:Wix/wix:Bundle", $ns)
     if ($null -eq $bundle) { throw "bundle source '$full' carries no Bundle element" }
 
+    # Only this product's package: an MsiProperty under another MsiPackage is another artifact's input.
+    $msiPackage = $bundle.SelectSingleNode(".//wix:MsiPackage[@Id='DbCloneMsi']", $ns)
+    if ($null -eq $msiPackage) { throw "bundle source '$full' carries no MsiPackage Id=`"DbCloneMsi`"" }
+
     $properties = New-Object System.Collections.ArrayList
-    foreach ($node in $bundle.SelectNodes(".//wix:MsiProperty", $ns)) {
+    foreach ($node in $msiPackage.SelectNodes(".//wix:MsiProperty", $ns)) {
         [void]$properties.Add([ordered]@{
                 Name      = [string]$node.GetAttribute("Name")
                 Value     = [string]$node.GetAttribute("Value")
@@ -105,12 +109,14 @@ function Read-BundleDeclaration([string]$Path) {
     foreach ($node in $bundle.SelectNodes(".//util:RegistrySearch", $ns)) {
         if ([string]$node.GetAttribute("Id") -ne "RecordedInstallPath") { continue }
         $recordedPath = [ordered]@{
-            Root     = [string]$node.GetAttribute("Root")
-            Key      = [string]$node.GetAttribute("Key")
-            Value    = [string]$node.GetAttribute("Value")
-            Variable = [string]$node.GetAttribute("Variable")
-            After    = [string]$node.GetAttribute("After")
-            Bitness  = [string]$node.GetAttribute("Bitness")
+            Root      = [string]$node.GetAttribute("Root")
+            Key       = [string]$node.GetAttribute("Key")
+            Value     = [string]$node.GetAttribute("Value")
+            Variable  = [string]$node.GetAttribute("Variable")
+            After     = [string]$node.GetAttribute("After")
+            Bitness   = [string]$node.GetAttribute("Bitness")
+            Condition = [string]$node.GetAttribute("Condition")
+            Result    = [string]$node.GetAttribute("Result")
         }
     }
 
@@ -124,7 +130,7 @@ function Read-BundleDeclaration([string]$Path) {
 # What the package declares. WiX writes no `Property` row for a value-less property, so `INSTALLFOLDER`
 # and `DBCLONEBUNDLEINSTALL` reach the tables only as names inside `SecureCustomProperties`.
 function Read-PackageDeclaration([string]$Path) {
-    $full = [System.IO.Path]::GetFullPath($Path)
+    $full = Get-InputPath $Path
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "MSI '$full' does not exist"
     }
@@ -215,6 +221,9 @@ function Test-Parity([string]$MsiPath, [string]$BundlePath) {
                     [void]$problems.Add("INSTALLFOLDER is not a name in SecureCustomProperties, so a managed install would drop the run's choice")
                 }
                 foreach ($entry in $declaration) {
+                    if ($entry.Value -ne "[InstallFolder]") {
+                        [void]$problems.Add("the bundle supplies it with Value '$($entry.Value)', not [InstallFolder], so a fixed value overwrites the folder the machine recorded")
+                    }
                     if ($entry.Condition) {
                         [void]$problems.Add("the bundle supplies it under Condition '$($entry.Condition)', so a compiled default reaches the MSI in every other action")
                     }
@@ -243,7 +252,9 @@ function Test-Parity([string]$MsiPath, [string]$BundlePath) {
                 if ($search.Value -ne "InstallPath") { [void]$problems.Add("Value is '$($search.Value)', not InstallPath") }
                 if ($search.Variable -ne "InstallFolder") { [void]$problems.Add("Variable is '$($search.Variable)', not InstallFolder") }
                 if ($search.After) { [void]$problems.Add("it still carries After='$($search.After)', which orders it against a search that writes another variable") }
-                if ($search.Bitness) { [void]$problems.Add("it still carries Bitness='$($search.Bitness)', which misses the view the package wrote") }
+                if ($search.Bitness -and $search.Bitness -ne "default") { [void]$problems.Add("it still carries Bitness='$($search.Bitness)', which forces a registry view instead of the one the package wrote") }
+                if ($search.Condition) { [void]$problems.Add("it runs under Condition '$($search.Condition)', so on every machine that condition excludes the folder is derived instead of read") }
+                if ($search.Result -and $search.Result -ne "value") { [void]$problems.Add("its Result is '$($search.Result)', not value, so it does not read the recorded path into InstallFolder") }
 
                 if ($problems.Count -gt 0) {
                     Write-Fail "parity/recorded install path: $($problems -join '; ')"
@@ -255,7 +266,8 @@ function Test-Parity([string]$MsiPath, [string]$BundlePath) {
             }
 
             "desktop shortcut" {
-                if (@($bundleProperties | Where-Object { $_ -eq "INSTALLDESKTOPSHORTCUT" }).Count -eq 0) {
+                $declaration = @($bundle.Properties | Where-Object { $_.Name -eq "INSTALLDESKTOPSHORTCUT" })
+                if ($declaration.Count -eq 0) {
                     Write-Fail "parity/desktop shortcut: the bundle supplies no MsiProperty INSTALLDESKTOPSHORTCUT"
                     [void]$failures.Add("parity/desktop shortcut")
                     continue
@@ -267,14 +279,27 @@ function Test-Parity([string]$MsiPath, [string]$BundlePath) {
                     continue
                 }
 
+                $problems = New-Object System.Collections.ArrayList
                 $default = [string]$package.Properties["INSTALLDESKTOPSHORTCUT"]
                 if ($default -ne "0") {
-                    Write-Fail "parity/desktop shortcut: the package's Property row is '$default', not the default 0 the bundle supplies on a machine without the checkbox"
+                    [void]$problems.Add("the package's Property row is '$default', not the default 0 the bundle supplies on a machine without the checkbox")
+                }
+                foreach ($entry in $declaration) {
+                    if ($entry.Value -ne "[InstallDesktopShortcut]") {
+                        [void]$problems.Add("the bundle supplies it with Value '$($entry.Value)', not the run's [InstallDesktopShortcut]")
+                    }
+                    if ($entry.Condition) {
+                        [void]$problems.Add("the bundle supplies it under Condition '$($entry.Condition)', so the package default reaches the MSI in every other action")
+                    }
+                }
+
+                if ($problems.Count -gt 0) {
+                    Write-Fail "parity/desktop shortcut: $($problems -join '; ')"
                     [void]$failures.Add("parity/desktop shortcut")
                     continue
                 }
 
-                Write-Pass "parity/desktop shortcut: bundle supplies MsiProperty INSTALLDESKTOPSHORTCUT; package declares Property default '$default'"
+                Write-Pass "parity/desktop shortcut: bundle supplies [InstallDesktopShortcut] unconditionally; package declares Property default '$default'"
             }
 
             "bundle install guard" {
@@ -293,6 +318,9 @@ function Test-Parity([string]$MsiPath, [string]$BundlePath) {
                     [void]$problems.Add("DBCLONEBUNDLEINSTALL is not a name in SecureCustomProperties, so the guard reaches no execute sequence")
                 }
                 foreach ($entry in $declaration) {
+                    if ($entry.Value -ne "1") {
+                        [void]$problems.Add("the bundle supplies it with Value '$($entry.Value)', not 1, so the MSI cannot tell a bundle-driven install by its value")
+                    }
                     if ($entry.Condition) {
                         [void]$problems.Add("the bundle supplies it under Condition '$($entry.Condition)'")
                     }

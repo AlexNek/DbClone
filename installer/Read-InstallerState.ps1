@@ -82,7 +82,7 @@ function Test-FileExists([string]$Path) {
 # --- packages[] ---------------------------------------------------------------------------------
 
 function Get-PackageState([string]$MsiPath) {
-    $full = [System.IO.Path]::GetFullPath($MsiPath)
+    $full = Get-InputPath $MsiPath
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "MSI '$full' does not exist"
     }
@@ -130,7 +130,7 @@ function Get-PackageState([string]$MsiPath) {
 # A bundle exe has no readable tables: its package row is compressed inside the executable. The
 # version a bundle does report is its file version, which is the package's own version.
 function Get-BundleState([string]$BundlePath) {
-    $full = [System.IO.Path]::GetFullPath($BundlePath)
+    $full = Get-InputPath $BundlePath
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         throw "bundle '$full' does not exist"
     }
@@ -409,7 +409,9 @@ function Get-RelaunchPart {
             Where-Object { $_ -match "^[^\s]+\s+relaunch: " } |
             Select-Object -Last 1
         if ($line) {
-            $match = [regex]::Match($line, "folder='(?<folder>[^']*)'\s+exe='(?<exe>[^']*)'\s+exists=(?<exists>\w+)")
+            # The values are logged raw between quotes and a folder may itself carry one (`C:\DbClone'O`),
+            # so each field ends at the quote the next field name follows, not at the first quote seen.
+            $match = [regex]::Match($line, "folder='(?<folder>.*?)'\s+exe='(?<exe>.*?)'\s+exists=(?<exists>\w+)")
             if ($match.Success) {
                 $folder = $match.Groups["folder"].Value
                 $exists = $match.Groups["exists"].Value
@@ -445,8 +447,10 @@ function Get-RetirePart {
 }
 
 function Get-MachineState([string[]]$DeclaredRoot = @(), [string]$StartMenuFolder = "") {
-    $products = Get-ProductRows
-    $markers = Get-MarkerRows
+    # Every collection is an array here, empty or not: a one-row result unrolls to the row itself, and
+    # then a count reads its keys and a `foreach` walks its entries instead of the one row.
+    $products = @(Get-ProductRows)
+    $markers = @(Get-MarkerRows)
 
     # Two root sets, because the two parts answer different questions. `folders[]` is the key the
     # case is about, so it is rooted at the roots the case declares (D2) — nothing else. `payload[]`
@@ -466,13 +470,13 @@ function Get-MachineState([string[]]$DeclaredRoot = @(), [string]$StartMenuFolde
     }
 
     return [ordered]@{
-        products       = $products
-        folders        = Get-FolderRows -Roots $DeclaredRoot -StartMenuFolder $StartMenuFolder
-        payload        = Get-PayloadRows -Roots $payloadRoots.ToArray()
-        cache          = Get-CacheRows
-        installerCache = Get-InstallerCacheRows
-        shortcuts      = Get-ShortcutRows -StartMenuFolder $StartMenuFolder
-        markers        = $markers
+        products       = @($products)
+        folders        = @(Get-FolderRows -Roots $DeclaredRoot -StartMenuFolder $StartMenuFolder)
+        payload        = @(Get-PayloadRows -Roots $payloadRoots.ToArray())
+        cache          = @(Get-CacheRows)
+        installerCache = @(Get-InstallerCacheRows)
+        shortcuts      = @(Get-ShortcutRows -StartMenuFolder $StartMenuFolder)
+        markers        = @($markers)
         relaunch       = Get-RelaunchPart
         retire         = Get-RetirePart
     }
@@ -541,7 +545,7 @@ if ($MyInvocation.InvocationName -ne ".") {
 
     $json = $state | ConvertTo-Json -Depth 12
     if ($OutFile) {
-        $full = [System.IO.Path]::GetFullPath($OutFile)
+        $full = Get-InputPath $OutFile
         $parent = [System.IO.Path]::GetDirectoryName($full)
         if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
