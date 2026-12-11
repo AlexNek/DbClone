@@ -1,0 +1,22 @@
+<Configuration>
+  <!-- Example host paths: replace both before opening the file (see README.md beside it). -->
+  <VGpu>Disable</VGpu>
+  <Networking>Default</Networking>
+  <MappedFolders>
+    <!-- The repository, read-only: the sandbox installs from it and can never change it. -->
+    <MappedFolder>
+      <HostFolder>C:\DbClone-source</HostFolder>
+      <SandboxFolder>C:\DbClone</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <!-- The results folder, writable: each case's JSON and run.log appear here, on the host. -->
+    <MappedFolder>
+      <HostFolder>C:\DbClone-results</HostFolder>
+      <SandboxFolder>C:\results</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\DbClone\installer\WindowsSandbox\Run-Case.ps1</Command>
+  </LogonCommand>
+</Configuration>

@@ -7,7 +7,7 @@ There are three workflows and two shared composite actions.
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push/PR to `main` or `develop`, manual | Quality gate: build and test in parallel jobs (quick suites, layout characterization, and on pushes the installer compile check) |
+| `ci.yml` | push/PR to `main` or `develop`, manual | Quality gate: build and test in parallel jobs (quick suites, layout characterization, and on pushes the installer compile check and the install matrix) |
 | `release.yml` | `v*` git tag, manual | Ship: build the final installer and publish a GitHub Release |
 | `docs.yml` | push to `main` touching `docs/**` or `mkdocs.yml` | Build and deploy the MkDocs user manual to GitHub Pages |
 
@@ -61,7 +61,7 @@ The prerequisite download is the only network step: it must reach
 **When it runs:** every push and pull request to `main` or `develop`, plus
 manual dispatch (`workflow_dispatch`).
 
-**What it does — three jobs that run at the same time:**
+**What it does — four jobs:**
 
 1. `build-and-test` — the check a reviewer waits for. All jobs start from
    `actions/checkout` with `fetch-depth: 0` (required for both local actions
@@ -85,16 +85,26 @@ manual dispatch (`workflow_dispatch`).
    here: the measured tables the refactor checklists record are written
    through `ITestOutputHelper`, and MSBuild verbosity alone never puts a
    passing test's output in the log.
-3. `installer` — `build-installer` with `upload: 'false'`: verify the installer
-   still builds, without uploading artifacts. Skipped on pull requests.
+3. `installer` — `build-installer` with `upload: 'true'`: verify the installer
+   still builds and keep the artifacts for the next job. Skipped on pull requests.
+4. `state` — the install matrix (feature 17), after `installer`: it downloads the
+   artifact `installer` uploaded, fetches the released pairs its transition cases
+   seed from (`gh release download v1.5.2` and `v1.0.0` into `artifacts/previous`),
+   and runs `installer/Test-InstallerState.ps1 -Case all -Enforce`. The runner
+   installs, upgrades and uninstalls the package on the runner itself and writes
+   one JSON per case to `artifacts/installer-state`, uploaded as the
+   `installer-state` artifact (`if: always()`, so a red run keeps its evidence).
+   Skipped on pull requests. See [Install matrix](#install-matrix-test-installerstateps1).
 
 **Why the installer is not built on a pull request:** it is two self-contained
-publishes and the WiX chain — minutes that a dialog or a query change has to
-wait through, and packaging does not depend on them. It is verified on every
-push to `main`/`master`/`develop`, and built for real with the artifacts
-attached by `release.yml` on a tag, so a broken package still cannot reach a
-release unnoticed. Artifacts are never uploaded from CI: CI is a quality gate,
-not a delivery — see Release below.
+publishes, the WiX chain and then a full install matrix — minutes that a dialog
+or a query change has to wait through, and packaging does not depend on them. It
+is verified on every push to `main`/`master`/`develop`, and built for real with
+the artifacts attached by `release.yml` on a tag, so a broken package still
+cannot reach a release unnoticed. CI's artifacts are not a delivery: the
+`installer` job uploads only so that `state` can install the package it just
+built. They expire after 7 days, and nothing reaches a Release except through
+`release.yml` — see Release below.
 
 **Which tests are `Slow`:** the traits mark the tests that spend their time in
 the layout search (the 1 000- and 2 000-table stress runs, the catalog-shaped
@@ -104,19 +114,51 @@ machine, so `Speed!=Slow` really is the quick path — measured on the same tree
 the whole `UI.Tests` project, 541 tests, answers in 1 m 2 s, while the 23
 `Speed=Slow` layout searches behind it need roughly 9½ minutes.
 
+## Install matrix (`Test-InstallerState.ps1`)
+
+The state of a machine after an install, in addition to the package's own declarations, which the build
+checks (feature 17). Everything lives in `installer/`.
+
+- **L1 — package declarations.** As its last step `build-installer-wix.ps1` calls
+  `installer/Test-InstallerDeclarations.ps1`: the MSI's identity (`UpgradeCode`, `ProductVersion`,
+  `ALLUSERS`, the upgrade and downgrade rows), its installed path set against the publish folder in both
+  directions, its single install folder, and `ARPPRODUCTICON` naming an `Icon` row — then
+  `Test-InstallerParity.ps1`, which pairs every bundle declaration with the MSI row it must produce (the
+  icon, the install folder, the recorded install path, the desktop shortcut and the bundle install
+  guard), each supplied property reported in `SecureCustomProperties`. No admin, no install, seconds.
+- **L2/L3 — install state.** `installer/Test-InstallerState.ps1` runs the nine cases `M1`–`M9`: clean
+  MSI, clean bundle, MSI over MSI, bundle over MSI, the same version twice, uninstall, a custom folder,
+  an update that keeps its folder, and the released defect as the control. Each case installs, reads the
+  machine through `Read-InstallerState.ps1`, compares counts and exact values to the case's baseline
+  (`installer/tests/<case>.expected.json`), and resets. Two modes: `-Report` records a mismatch and
+  exits 0, `-Enforce` fails on it — and each case runs in the mode its own row registers, so a case
+  held back by a pending fix reports while the others enforce once their baselines exist.
+- **Where it runs.** The `state` job in CI and in Release (on `windows-latest`, which has the `D:`
+  scratch drive the later cases use), and locally through `installer/WindowsSandbox/` on a host that
+  offers Windows Sandbox — see that folder's README. A machine that still carries DbClone state is
+  refused by the runner's guard unless `-Force` is given.
+- **Skips are named.** A case whose previous package is missing, whose seed cannot install, or whose
+  built version is not above its seed prints `SKIP <case> — <reason>` and the run continues; exactly
+  four reasons exist.
+
 ## Release workflow (`release.yml`)
 
 **When it runs:** when a `v*` tag (e.g. `v2.1.0`) is pushed, plus manual
 dispatch. Requires `contents: write` so it can create the Release.
 
-**What it does:**
+**What it does — three jobs, in order:**
 
-1. `actions/checkout` with `fetch-depth: 0` — full history.
-2. `setup-env` — tooling + version (matches the tag).
-3. `build-installer` with default `upload: 'true'` — build and upload the
-   artifacts.
-4. `softprops/action-gh-release` — create a GitHub Release with the installer
-   attached and auto-generated release notes.
+1. `build-installer` — `actions/checkout` with `fetch-depth: 0` (full history),
+   `setup-env` (tooling + version, which must match the tag), the four test
+   suites, then `build-installer` with the default `upload: 'true'`. The job
+   publishes its `version` as an output for the two jobs after it.
+2. `state` — the same install matrix CI runs, on the artifact this run built. A
+   package that installs wrong fails here, and no Release is created.
+3. `release` — needs `[build-installer, state]`. It downloads the artifact, then
+   re-runs the artifact-name validation, the SHA-256 sidecars and the
+   `CHANGELOG.md` section extraction on the downloaded files (jobs share no
+   workspace), and finally `softprops/action-gh-release` creates the Release
+   with the installer attached and the changelog section as its body.
 
 **Why a separate workflow:** a Release is a deliberate, versioned shipping
 event. It runs only when you tag a version, and its output is public and

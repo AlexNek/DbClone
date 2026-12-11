@@ -121,6 +121,15 @@ if ($LASTEXITCODE -ne 0) { throw "MSI build failed" }
 & "$Root\installer\verify-installer-payload.ps1" -MsiPath "$Root\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi"
 if ($LASTEXITCODE -ne 0) { throw "The built MSI carries no database engine" }
 
+# The declarations the package makes about itself, and the pair it forms with the bundle, are checked on
+# the MSI this run built: identity, payload, folder, icon and the bundle<->MSI pair table (feature 17).
+& "$Root\installer\Test-InstallerDeclarations.ps1" `
+    -MsiPath "$Root\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi" `
+    -Version $Version `
+    -PublishDir "$Root\src\DbClone.UI\bin\publish" `
+    -Runtime $Runtime
+if ($LASTEXITCODE -ne 0) { throw "The built MSI does not declare what the bundle and the product require" }
+
 # --- Step 4: Publish Installer UI (self-contained single-file) ---
 Write-Host "`n[4/5] Publishing Installer UI..." -ForegroundColor Cyan
 dotnet publish "$Root\installer\DbClone.Installer.UI\DbClone.Installer.UI.csproj" `
