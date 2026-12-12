@@ -25,7 +25,8 @@
 # A WebView2 runtime the bundle installed is permanent by design (Bundle.wxs: `Permanent="yes"`): it
 # is shared with other software. No uninstaller of this product removes it, and neither does this.
 #
-# Exit 0: the machine answers the clean test of `D4`. Exit 1: something remains, and is named.
+# Exit 0: the machine answers the clean test of `D4`. Exit 1: something remains, and is named. Either
+# way the verdict is written to `<OutDir>\reset.json`, beside the records it was read from.
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -77,6 +78,32 @@ function Write-Left([string]$Message) {
 # the exit code, so this line only says what happened to that one path.
 function Write-Stuck([string]$Message) {
     Write-Host "STUCK   $Message" -ForegroundColor Red
+}
+
+# The run's last step leaves its own verdict beside the records: without it, "the reset ran" is a claim
+# in a console window that closes, and `D4`'s clean test has no result anyone can read afterwards. Written
+# under `apply` only -- a what-if pass changes nothing, and that includes the record of it.
+function Write-ResetRecord([int]$Code) {
+    if ($WhatIfPreference) { return }
+    if (-not (Test-Path -LiteralPath $script:OutDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $script:OutDir -Force | Out-Null
+    }
+
+    $record = [ordered]@{
+        case        = "reset"
+        name        = "the machine after the run"
+        mode        = "apply"
+        verdict     = $(if ($Code -eq 0) { "clean" } else { "residue" })
+        exitCode    = $Code
+        records     = $records.Count
+        startedUtc  = $(if ($runStart) { $runStart.ToString("o") } else { $null })
+        finishedUtc = (Get-Date).ToUniversalTime().ToString("o")
+        left        = @($script:Left)
+    }
+
+    $path = Join-Path $script:OutDir "reset.json"
+    Set-Content -LiteralPath $path -Value ($record | ConvertTo-Json -Depth 6) -Encoding utf8
+    Write-Step "verdict: $path"
 }
 
 # --- deletion, and the two paths it may not cross -------------------------------------------------
@@ -386,6 +413,7 @@ Write-Step "kept: WebView2, if the bundle installed it -- permanent by design, s
 
 if ($script:Left.Count -eq 0) {
     Write-Host "`nThe machine answers the clean test: no DbClone state is left." -ForegroundColor Green
+    Write-ResetRecord 0
     exit 0
 }
 
@@ -394,4 +422,5 @@ if ($registrations.Count -gt 0) {
     Write-Host "  note: a DbClone install this run did not create is registered ($(($registrations | ForEach-Object { $_.displayName }) -join ', ')); what it owns is not this run's residue." -ForegroundColor Yellow
 }
 foreach ($item in $script:Left) { Write-Host "  - $item" -ForegroundColor Red }
+Write-ResetRecord 1
 exit 1

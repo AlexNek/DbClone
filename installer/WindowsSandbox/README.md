@@ -68,10 +68,17 @@ The whole matrix in one elevated command:
     -Report
 ```
 
-`-Report` records and never fails, which is what the first run must be while no baseline exists. The
-run's **last step** is the reset, and it is not optional: it uninstalls what the records name, clears
+`-Report` records and never fails, which is what the first run must be while no baseline exists. Each
+record names its own result: `outcome` is what the case did, `verdict` is `ok`, `mismatch`, `failed`,
+`skipped` or `recorded` (a control case, whose matching result *is* the defect), and `checks` is one row
+per observation with `expected` beside `actual`. A `failed` or `skipped` case carries its reason in
+`reasons`. The run's console text is written to `artifacts\installer-state\run.log` beside the records, so
+nothing has to be read from a window that has closed.
+
+The run's **last step** is the reset, and it is not optional: it uninstalls what the records name, clears
 what no MSI owns (the retire log, the relaunch log, the files an app started by `/relaunch` wrote) and
-answers `D4`'s clean test on exit — `0` clean, `1` names what remains.
+answers `D4`'s clean test on exit — `0` clean, `1` names what remains. Either way it writes its verdict to
+`artifacts\installer-state\reset.json`: `verdict` `clean` or `residue`, and `left` naming what remains.
 
 ```powershell
 .\installer\Reset-AfterRun.ps1 -CustomFolder C:\DbCloneTest -TransitionFolder C:\DbCloneTest `
@@ -84,10 +91,12 @@ turns into `â€”`, and the parser reports a missing string delimiter at the 
 `Copy-Item`, never an editor's save-as. `Reset-AfterRun.ps1` is pure ASCII for the same reason and does
 not depend on the BOM.
 
-Making the host a nightly matrix needs no more than the two commands above. A wrapper that runs both, keeps a
-transcript and copies the records into `out\` is what a transfer kit carries beside the scripts — that kit lives in
-`artifacts\`, which is not tracked, so the two commands are the instruction and the wrapper is a convenience. One
-scheduled task is then the whole automation —
+Making the host a nightly matrix needs no more than the two commands above; both write their result into
+`artifacts\installer-state\`, so a copy is all a kit needs. A wrapper that runs both in one elevated session
+is what a transfer kit carries beside the scripts — that kit lives in `artifacts\`, which is not tracked, so
+the two commands are the instruction and the wrapper is a convenience. A wrapper that keeps its own
+transcript passes the runner `-NoTranscript`, so one log has one writer. One scheduled task is then the whole
+automation —
 
 ```bat
 schtasks /Create /TN "DbClone f17 cases" /SC DAILY /ST 03:00 /RL HIGHEST ^

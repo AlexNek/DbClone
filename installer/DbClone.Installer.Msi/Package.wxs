@@ -31,14 +31,23 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- The icon Settings > Apps draws for this product (Bug 05). Windows
-         Installer writes the ARP `DisplayIcon` value from this property, which
-         names a row of the `Icon` table; the row is the one the shortcuts
-         already declare (Shortcuts.wxs, `AppIcon`), so the icon is embedded in
-         this package and does not depend on the payload's file staying in one
-         place. A row in the Icon table alone is not an ARP icon - only this
-         property makes it one. -->
-    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <!-- The icon Settings > Apps draws for this product (Bug 05). This property
+         names a row of the `Icon` table, and it is the declaration the build
+         gates read (`Test-InstallerDeclarations.ps1`, `Test-InstallerParity.ps1`).
+         It is not what gives the entry its icon: two live measurements on
+         2026-12-11 - one with the shortcut's executable-sourced `AppIcon` row and
+         one with this .ico row - each installed a product whose Uninstall key
+         carried no `DisplayIcon` value at all, and Microsoft's list of the values
+         Windows Installer writes to that key does not include `DisplayIcon`. The
+         value is therefore authored by the package itself (ArpIcon.wxs, a
+         RegistryValue in this product's own Uninstall key), and the file it names
+         is installed outside the payload so the entry keeps its icon even when
+         the application's own files are replaced. This property stays because a
+         package that names an ARP icon is a declaration the product makes about
+         itself, and both gates require it.
+    -->
+    <Icon Id="ArpProductIcon.ico" SourceFile="..\DbClone.Installer.UI\Assets\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ArpProductIcon.ico" />
 
     <!-- Full interactive wizard for standalone runs (fresh install and
          maintenance); when executed via the bundle, Burn runs the MSI
@@ -96,38 +105,33 @@
     <Launch Condition="NOT INNOINSTALLLOCATION OR Installed"
             Message="DbClone is still installed by the previous Inno Setup installer at [INNOINSTALLLOCATION]. Uninstall it from Settings &gt; Apps, then run this installer again." />
 
-    <!-- Leftover registration written by a previous Burn bundle (Bug 04). The
-         bundle registers its own Apps & features row and registers no MSI
-         product under that key, so a major upgrade of this MSI removes the
-         product but leaves the bundle row behind. The row is addressable by the
-         bundle's ProviderKey; only its QuietUninstallString is used, so the
-         retirement runs the same uninstaller Apps & features would run. Both
-         registry views are searched because a per-machine bundle writes into
-         the view that matches its platform; at most one view answers. -->
-    <Property Id="LEGACYBUNDLEQUIETUNINSTALL" Secure="yes">
-      <RegistrySearch Id="LegacyBundleQuietUninstall64"
-                      Root="HKLM"
-                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{144F1143-5DED-4593-9B7F-1129DE11B7EA}"
-                      Name="QuietUninstallString"
-                      Type="raw"
-                      Bitness="always64" />
-      <RegistrySearch Id="LegacyBundleQuietUninstall32"
-                      Root="HKLM"
-                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{144F1143-5DED-4593-9B7F-1129DE11B7EA}"
-                      Name="QuietUninstallString"
-                      Type="raw"
-                      Bitness="always32" />
-    </Property>
+    <!-- Retire the registration this product does not own (Bug 04): the row a
+         previous Burn bundle wrote. Its key name is a GUID Burn derives from
+         the bundle's ProviderKey, so this package must not search for it by
+         name - the AppSearch that did produced no property on two machines that
+         carried the row, and the retire therefore never started (live run of
+         2026-12-11; bug 04's "code done" did not hold). The helper
+         (LegacyRetirement.wxs) finds the row itself, by the `BundleProviderKey`
+         value Burn writes into it, in both registry views, and only then does
+         anything: a machine without a DbClone bundle row gets no log, no folder
+         and no process left behind. -->
 
-    <!-- Retire the registration this product does not own (Bug 04): the Burn
-         bundle row above. Its uninstaller cannot run inline - this install holds
-         the installer's global execute mutex, and the bundle's uninstaller would
-         meet it through its own MSI pass - so the action only starts a detached
-         child and returns: the child waits (bounded) for Global\_MSIExecute to be
-         released, runs the leftover's QuietUninstallString it finds and logs the
-         outcome to %ProgramData%\DbClone\installer\DbClone-legacy-retire.log (a
-         stable path: the action runs as LocalSystem, whose %TEMP% is the service's
-         own folder, not the operator's).
+    <!-- Retire the leftover through its own uninstaller. It cannot run inline -
+         this install holds the installer's global execute mutex, and the
+         bundle's uninstaller would meet it through its own MSI pass - so the
+         helper detaches a copy of itself and the action returns at once: that
+         copy waits (bounded) for Global\_MSIExecute to be released, runs the
+         row's QuietUninstallString and logs each step to
+         %ProgramData%\DbClone\installer\DbClone-legacy-retire.log (a stable
+         path: the action runs as LocalSystem, whose %TEMP% is the service's own
+         folder, not the operator's).
+         The helper writes a line before it does anything else, so the log says
+         whether the helper ran at all: the live run of 2026-12-11 (M4) read no
+         log, which cannot distinguish a helper that was never started from one
+         that found nothing. The action starts the helper directly - no shell and
+         no `start` in between, and the helper's path is relative to this
+         action's working directory (INSTALLFOLDER), so no property is formatted
+         into it - because that run could not say which link of the chain failed.
          DBCLONEBUNDLEINSTALL excludes the action when a Burn bundle drives this
          MSI: the bundle row then belongs to the running bundle (uninstalling it
          would cancel the install), and the bundle retires its own predecessor.
@@ -137,21 +141,22 @@
          retirement inline. Deliberately plain ExeCommand: the util extension is
          not needed. -->
     <CustomAction Id="RetireLegacyRegistrations"
-                  Directory="SystemFolder"
+                  Directory="INSTALLFOLDER"
                   Execute="deferred"
                   Impersonate="no"
                   Return="ignore"
-                  ExeCommand="cmd.exe /c start &quot;&quot; /b &quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]retire-legacy.ps1&quot;" />
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;retire-legacy.ps1&quot;" />
 
     <InstallExecuteSequence>
       <Custom Action="RetireLegacyRegistrations" Before="InstallFinalize"
-              Condition="NOT Installed AND NOT DBCLONEBUNDLEINSTALL AND LEGACYBUNDLEQUIETUNINSTALL" />
+              Condition="NOT Installed AND NOT DBCLONEBUNDLEINSTALL" />
     </InstallExecuteSequence>
 
     <Feature Id="Main" Title="DbClone" Level="1">
       <ComponentGroupRef Id="PublishFiles" />
       <ComponentGroupRef Id="Shortcuts" />
       <ComponentGroupRef Id="LegacyRetirement" />
+      <ComponentGroupRef Id="ArpIcon" />
     </Feature>
 
   </Package>

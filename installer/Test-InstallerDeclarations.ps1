@@ -32,7 +32,11 @@ $ErrorActionPreference = "Stop"
 # decision, not a build detail, so the rule reads it from one place rather than from the machine.
 $script:ExpectedUpgradeCode = "{A3F7C2E1-9B4D-4E8A-B6F1-2D5C8A3E7F90}"
 $script:InstallFolderKey = "INSTALLFOLDER"
+# Two files the package authors instead of harvesting: the retirement helper, compared with the
+# publish folder's set because it installs beside the payload, and the icon the Apps & features entry
+# names, which is the package's one file outside `INSTALLFOLDER` (bug 05).
 $script:HandAuthoredFile = "retire-legacy.ps1"
+$script:PayloadIconFile = "app.ico"
 
 function Write-Pass([string]$message) {
     Write-Host "OK      $message" -ForegroundColor Green
@@ -49,7 +53,9 @@ function Get-PropertyValue($Properties, [string]$Name) {
 
 # A file's path below `INSTALLFOLDER`: walk `Directory_Parent` up, reading `DefaultDir` at every step,
 # and stop at the install folder itself. A directory's readable name is never its `Directory` key — the
-# WiX harvest generates a key — so the walk is the only way to the table's own path.
+# WiX harvest generates a key — so the walk is the only way to the table's own path. A file installed
+# anywhere else (`$null`) is reported separately: a path that never reached the install folder must not
+# read as a path inside it.
 function Get-RelativeInstalledPath([string]$DirectoryKey, $Directories) {
     $segments = New-Object System.Collections.ArrayList
     $key = $DirectoryKey
@@ -63,6 +69,7 @@ function Get-RelativeInstalledPath([string]$DirectoryKey, $Directories) {
         $guard++
     }
 
+    if ($key -ne $script:InstallFolderKey) { return $null }
     return ($segments -join "\")
 }
 
@@ -90,6 +97,7 @@ function Read-PackagePayload([string]$Path) {
 
         $files = @()
         $outside = New-Object System.Collections.ArrayList
+        $elsewhere = New-Object System.Collections.ArrayList
         foreach ($row in @(Read-MsiRows $database "SELECT File, Component_, FileName FROM File")) {
             $directoryKey = $components[$row[1]]
             $name = Get-LongName $row[2]
@@ -99,10 +107,14 @@ function Read-PackagePayload([string]$Path) {
             }
 
             $relative = Get-RelativeInstalledPath $directoryKey $directories
+            if ($null -eq $relative) {
+                [void]$elsewhere.Add($name)
+                continue
+            }
             $files += if ($relative) { "$relative\$name" } else { $name }
         }
 
-        return [ordered]@{ Files = @($files); OutsideInstallFolder = @($outside); Directories = $directories }
+        return [ordered]@{ Files = @($files); OutsideInstallFolder = @($outside); Elsewhere = @($elsewhere); Directories = $directories }
     }
     finally {
         if ($null -ne $database) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($database) }
@@ -223,8 +235,12 @@ $expectedSet = @($publish | Sort-Object -Unique)
 
 $missing = @($expectedSet | Where-Object { $packageSet -notcontains $_ })
 $extra = @($packageSet | Where-Object { $expectedSet -notcontains $_ })
+# The files installed outside `INSTALLFOLDER` are named, never merely tolerated: the icon is the only
+# one, so a second file appearing there is a change the gate rejects.
+$elsewhereMissing = @(if ($package.Elsewhere -notcontains $script:PayloadIconFile) { $script:PayloadIconFile })
+$elsewhereExtra = @($package.Elsewhere | Where-Object { $_ -ne $script:PayloadIconFile })
 
-if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolder.Count -gt 0) {
+if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolder.Count -gt 0 -or $elsewhereMissing.Count -gt 0 -or $elsewhereExtra.Count -gt 0) {
     $detail = New-Object System.Collections.ArrayList
     if ($missing.Count -gt 0) {
         [void]$detail.Add("$($missing.Count) published file(s) missing from the package, e.g. $($missing[0..([Math]::Min(4, $missing.Count - 1))] -join ', ')")
@@ -235,11 +251,17 @@ if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolde
     if ($package.OutsideInstallFolder.Count -gt 0) {
         [void]$detail.Add("$($package.OutsideInstallFolder.Count) file(s) install into no directory")
     }
+    if ($elsewhereMissing.Count -gt 0) {
+        [void]$detail.Add("the icon '$($script:PayloadIconFile)' does not install outside the install folder, so the Apps & features entry names a payload file")
+    }
+    if ($elsewhereExtra.Count -gt 0) {
+        [void]$detail.Add("$($elsewhereExtra.Count) file(s) install outside the install folder besides the icon, e.g. $($elsewhereExtra[0..([Math]::Min(4, $elsewhereExtra.Count - 1))] -join ', ')")
+    }
     Write-Fail "payload: $($detail -join '; ')"
     [void]$failures.Add("payload")
 }
 else {
-    Write-Pass "payload: $($packageSet.Count) installed file(s) equal the publish folder's set plus '$($script:HandAuthoredFile)' (shape note: $Runtime = $($packageSet.Count))"
+    Write-Pass "payload: $($packageSet.Count) installed file(s) equal the publish folder's set plus '$($script:HandAuthoredFile)', and '$($script:PayloadIconFile)' is the one file outside the install folder (shape note: $Runtime = $($packageSet.Count))"
 }
 
 # --- rule: folder --------------------------------------------------------------------------------

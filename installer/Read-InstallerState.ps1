@@ -422,8 +422,10 @@ function Get-RelaunchPart {
     return [ordered]@{ present = $present; folder = $folder; exists = $exists }
 }
 
-# The helper logs `bundle: <command>`, then `bundle: done` or `bundle: absent`; its only closing
-# signal. `lineCount` exists so a run can tell its own closing line from one an earlier run left.
+# The helper appends `started for <name>`, the mutex wait's result and `bundle: <command>`, then
+# closes with `bundle: done` — or `error: <message>` when a step failed. A machine without a DbClone
+# bundle row gets no log at all, so a missing log is `pending`, never a verdict. `lineCount` exists so
+# a run can tell its own closing line from one an earlier run left.
 function Get-RetirePart {
     $present = Test-Path -LiteralPath $script:LegacyRetireLog -PathType Leaf
     $lines = @()
@@ -435,8 +437,9 @@ function Get-RetirePart {
     if ($lines.Count -gt 0) { $last = [string]$lines[$lines.Count - 1] }
 
     $state = "pending"
-    if ($last -match "bundle: done") { $state = "done" }
-    elseif ($last -match "bundle: absent") { $state = "absent" }
+    if ($last -match "^bundle: done") { $state = "done" }
+    elseif ($last -match "^bundle: none") { $state = "none" }
+    elseif ($last -match "^error: ") { $state = "failed" }
 
     return [ordered]@{
         present   = $present

@@ -84,9 +84,12 @@ try {
     Write-Host "  cases:       $($requested -join ', ')"
 
     $arguments = @{
-        Case     = $requested
-        BuiltMsi = $msi.FullName
-        OutDir   = $OutDir
+        Case         = $requested
+        BuiltMsi     = $msi.FullName
+        OutDir       = $OutDir
+        # This script owns `run.log` here (it writes the banner above into it, and the sandbox folder is
+        # the only place the run's text can go), so the runner must not start a second one at that path.
+        NoTranscript = $true
     }
     if ($setup) { $arguments.BuiltSetup = $setup.FullName }
     if ($PreviousDir) { $arguments.PreviousDir = $PreviousDir }

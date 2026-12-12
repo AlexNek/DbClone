@@ -21,9 +21,15 @@
 #
 # Modes (`D9`): a case is `enforce` only when it is registered that way in the table below AND
 # `-Enforce` is given; `-Report` records and never exits 1. The table registers every case as `report`
-# today, because a baseline is written from a passing run and no run has happened yet, and because the
-# bundle-seeded transition and the downgrade control wait for a change outside this folder (`bugs/04`,
-# `bugs/06`). The comment on each row names the phase that flips it.
+# today, because a baseline is written from a passing run -- the first live run (2026-12-11) left M1 and
+# M4 mismatched -- and because the bundle-seeded transition and the downgrade control wait for a change
+# outside this folder (`bugs/04`, `bugs/06`). The comment on each row names the phase that flips it.
+#
+# A record says what the case read AND what it expected: `outcome` is what the case did, `verdict` is
+# whether what it read is what the plan fixes, and `checks` carries one row per observation with its
+# expected value beside the observed one. Without those three a run's result is nine files a person has
+# to read by hand -- which is what the first live run was. The console text of the run is written to
+# `<OutDir>\run.log` beside the records, and `Reset-AfterRun.ps1` leaves its verdict in `reset.json`.
 
 param(
     [string[]]$Case = @(),
@@ -40,6 +46,7 @@ param(
     [switch]$Enforce,
     [switch]$Report,
     [switch]$WriteBaseline,
+    [switch]$NoTranscript,
     [switch]$Force
 )
 
@@ -54,8 +61,8 @@ $script:BundleProviderKey = "0A456B98-678F-49F7-887D-484F24F29398"
 $script:ControlSeedName = "DbClone-1.0.0.msi"
 $script:ControlSetupName = "DbClone-Setup-1.5.2.exe"
 $script:TransitionSeedName = "DbClone-1.5.2.msi"
-$script:RetireHardBoundSeconds = 300   # the bound the helper itself waits (retire-legacy.ps1:29)
-$script:RetireQuietSeconds = 60        # no new line for this long: the part never opened (E22)
+$script:RetireHardBoundSeconds = 300   # the bound the helper itself waits (retire-legacy.ps1)
+$script:RetireQuietSeconds = 60        # no new line for this long: the part never opened
 $script:RebootExitCodes = @(0, 3010, 1641)
 
 $script:ProductRoot = Join-Path $env:ProgramFiles "DbClone"
@@ -83,15 +90,18 @@ $script:Cases = @(
     [ordered]@{ Id = "M2"; Name = "clean bundle install, then read it"; Mode = "report" },
     # Phase 4: a transition case runs only where the built version is above its seed (D5's ordering).
     [ordered]@{ Id = "M3"; Name = "previous MSI upgraded by the built MSI"; Mode = "report" },
-    # Stays `report` until bugs/04's remedy matches the bundle row by its provider key (E22, D9).
+    # Bug 04's remedy now finds the row by its provider key, so this case's assertion is the corrected
+    # requirement; it stays `report` until a live run passes it, and that run's record is where the flip
+    # to `enforce` lands (E22, D9).
     [ordered]@{ Id = "M4"; Name = "bundle-seeded machine, then the built MSI"; Mode = "report" },
     [ordered]@{ Id = "M5"; Name = "the same MSI installed twice"; Mode = "report" },
     [ordered]@{ Id = "M6"; Name = "uninstall after a clean install leaves nothing"; Mode = "report" },
     [ordered]@{ Id = "M7"; Name = "custom install folder"; Mode = "report" },
     # Stays `report` until bugs/06's owed live update is recorded (D9).
     [ordered]@{ Id = "M8"; Name = "an update keeps the custom folder"; Mode = "report" },
-    # The recorded control: its failure is the point, so it is never enforced (D8, D9).
-    [ordered]@{ Id = "M9"; Name = "the downgrade control (its failure is the result)"; Mode = "report" }
+    # The recorded control: its failure is the point, so it is never enforced (D8, D9). `Control` keeps its
+    # verdict `recorded` even when every check matches -- on this case a match means the defect reproduced.
+    [ordered]@{ Id = "M9"; Name = "the downgrade control (its failure is the result)"; Mode = "report"; Control = $true }
 )
 
 # The clean install and its uninstall are one pair, and the pair runs first (D5, W37): the uninstall
@@ -141,12 +151,27 @@ function Write-CaseReport([string]$id, [string]$detail) {
     Write-Host "REPORT  $(Get-CaseName $id) — $detail" -ForegroundColor Yellow
 }
 
+# A failure and a skip carry their reason into the record: the console line is gone when the window
+# closes, and a record that says `failed` without saying why is the defect the first live run exposed.
 function Write-CaseFail([string]$id, [string]$rule, [string]$detail) {
     Write-Host "FAILED  $(Get-CaseName $id) — ${rule}: $detail" -ForegroundColor Red
+    [void]$script:Reasons.Add("${rule}: $detail")
 }
 
 function Write-Skip([string]$id, [string]$reason) {
     Write-Host "SKIP    $(Get-CaseName $id) — $reason" -ForegroundColor Yellow
+    [void]$script:Reasons.Add("skipped: $reason")
+}
+
+# The run's own console text, written beside the records (`D3`): a `reported` case's reason used to exist
+# only in the window it scrolled past, and the README's two commands have no wrapper to keep one for them.
+$script:OwnTranscript = $false
+
+function Exit-Run([int]$code) {
+    if ($script:OwnTranscript) {
+        try { Stop-Transcript | Out-Null } catch { }
+    }
+    exit $code
 }
 
 # --- processes and versions -----------------------------------------------------------------------
@@ -227,6 +252,15 @@ function Get-PayloadEntry($State, [string]$Root) {
         if (([string]$entry.root).TrimEnd("\") -ieq $probe) { return $entry }
     }
     return $null
+}
+
+# The payload root the machine shows, not the one the case asked for: a root echoed from a constant can
+# never be wrong, and it says nothing about where the install went. One existing root is the value,
+# several are all of them, and none is the empty string.
+function Get-ObservedPayloadRoot($State) {
+    $roots = @($State.payload | Where-Object { $_.exists } | ForEach-Object { ([string]$_.root).TrimEnd("\") })
+    if ($roots.Count -eq 0) { return "" }
+    return ($roots -join " | ")
 }
 
 function Get-MarkerValue($State, [string]$Name) {
@@ -317,6 +351,23 @@ function Assert-CleanMachine([string]$Id) {
 $script:Uninstall = New-Object System.Collections.ArrayList     # captured ProductCodes
 $script:BundleUninstall = New-Object System.Collections.ArrayList # captured bundle uninstall strings
 $script:InstallAttempted = $false                                # did this case start an install at all
+$script:CurrentCaseId = ""                                       # names this case's package logs
+$script:InstallOrdinal = 0
+
+# Every install and uninstall this run performs leaves its own log (`<OutDir>\logs\<case>-<n>-<package>.log`).
+# A silent install that misbehaves keeps no other account of what it executed, and a live run that fails to
+# explain itself is the expensive kind: the run of 2026-12-11 (M4) read no retire log, and nothing on the
+# machine could say whether the package's custom action had run at all.
+function Get-PackageLogPath([string]$Path) {
+    $directory = Join-Path $OutDir "logs"
+    if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    }
+    $script:InstallOrdinal++
+    $name = if ($script:CurrentCaseId) { $script:CurrentCaseId } else { "run" }
+    $leaf = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    return (Join-Path $directory "$name-$($script:InstallOrdinal)-$leaf.log")
+}
 
 function Add-InstalledProduct([string]$MsiPath) {
     $code = (Get-PackageState -MsiPath $MsiPath).productCode
@@ -331,21 +382,27 @@ function Add-InstalledBundle($State) {
 
 function Install-Msi([string]$MsiPath, [string]$Properties = "") {
     $script:InstallAttempted = $true
-    $arguments = "/i `"$($MsiPath)`" /qn /norestart"
+    $log = Get-PackageLogPath $MsiPath
+    $arguments = "/i `"$($MsiPath)`" /qn /norestart /l*v `"$log`""
     if ($Properties) { $arguments += " $Properties" }
+    Write-Step "package log: $log"
     return (Invoke-Process "msiexec.exe" $arguments)
 }
 
 function Install-Package([string]$Path, [string]$Properties = "") {
     $script:InstallAttempted = $true
     if ($Path -like "*.msi") { return (Install-Msi $Path $Properties) }
-    $arguments = "/quiet /norestart"
-    if ($Properties) { $arguments = "$Properties /norestart" }
+    $log = Get-PackageLogPath $Path
+    $arguments = "/quiet /norestart -log `"$log`""
+    if ($Properties) { $arguments = "$Properties /norestart -log `"$log`"" }
+    Write-Step "package log: $log"
     return (Invoke-Process $Path $arguments)
 }
 
 function Uninstall-Msi([string]$ProductCode) {
-    return (Invoke-Process "msiexec.exe" "/x $ProductCode /qn /norestart")
+    $log = Get-PackageLogPath "uninstall-$ProductCode"
+    Write-Step "package log: $log"
+    return (Invoke-Process "msiexec.exe" "/x $ProductCode /qn /norestart /l*v `"$log`"")
 }
 
 function Reset-Machine([string]$Id) {
@@ -372,20 +429,36 @@ function Reset-Machine([string]$Id) {
 
 # Every assertion is a count or an exact value. `Expected` is the value the plan itself fixes; a value
 # the plan leaves to the run (`$null`) is recorded and compared against the baseline's `structure`.
+# Every observation also lands in `$script:Checks` as one row -- name, expected, actual, ok -- because
+# the record is read by a person after the window is gone, and `observations` alone cannot say which of
+# nine numbers was the one out of place.
 $script:Observations = [ordered]@{}
+$script:Checks = New-Object System.Collections.ArrayList
 $script:Mismatches = New-Object System.Collections.ArrayList
+$script:Reasons = New-Object System.Collections.ArrayList
 
 function Assert-Observed([string]$Name, $Actual, $Expected = $null) {
     $script:Observations[$Name] = $Actual
-    if ($null -eq $Expected) { return }
-    if ([string]$Actual -ne [string]$Expected) {
-        [void]$script:Mismatches.Add("${Name}: expected '$Expected', got '$Actual'")
+    $ok = $null
+    if ($null -ne $Expected) {
+        $ok = ([string]$Actual -eq [string]$Expected)
+        if (-not $ok) {
+            [void]$script:Mismatches.Add("${Name}: expected '$Expected', got '$Actual'")
+        }
     }
+    [void]$script:Checks.Add([ordered]@{
+            name     = $Name
+            expected = $Expected
+            actual   = $Actual
+            ok       = $ok
+        })
 }
 
 function Reset-Observations {
     $script:Observations = [ordered]@{}
+    $script:Checks = New-Object System.Collections.ArrayList
     $script:Mismatches = New-Object System.Collections.ArrayList
+    $script:Reasons = New-Object System.Collections.ArrayList
 }
 
 # The `DbClone.exe` the package installed, as the package's own version. A maintenance install rewrites
@@ -429,12 +502,25 @@ function Invoke-M1 {
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     Assert-Observed "registrations" $rows.Count 1
+    # Which product answered, not only how many: bug 05's `P4` has two explanations -- the property did
+    # not reach ARP, or the install is not the package that was built -- and the registration's key is
+    # the answer to the second one.
+    Assert-Observed "registeredProduct" $(if ($rows.Count -gt 0) { [string]$rows[0].key } else { "" }) ([string]$builtIdentity.productCode)
     Assert-Observed "displayIcon" $iconPath $null
-    Assert-Observed "displayIconOutsidePayload" ([bool]($iconPath -and -not $iconPath.StartsWith($script:ProductRoot.TrimEnd("\"), [System.StringComparison]::OrdinalIgnoreCase))) $true
-    Assert-Observed "payloadRoot" $script:ProductRoot $null
+    # Two facts, never one: an empty `DisplayIcon` and an icon inside the payload are different failures,
+    # and one boolean over both of them reported them as the same mismatch.
+    Assert-Observed "displayIconPresent" ([bool]$iconPath) $true
+    if ($iconPath) {
+        Assert-Observed "displayIconOutsidePayload" ([bool](-not $iconPath.StartsWith($script:ProductRoot.TrimEnd("\"), [System.StringComparison]::OrdinalIgnoreCase))) $true
+    }
+    # The measured root, asserted against the path the plan fixes (`M1`'s row: `%ProgramFiles%\DbClone`).
+    Assert-Observed "payloadRoot" (Get-ObservedPayloadRoot $state) $script:ProductRoot
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $true
     Assert-Observed "files" $(if ($entry) { [int]$entry.fileCount } else { 0 }) $null
     Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:ProductRoot) $true
+    # The payload's own version, which is what the updater reads. A package built with a version the tree
+    # does not carry (`build-installer-wix.ps1 -Version` above `GitVersion.yml`'s `increment: None`) shows
+    # 1.0.0 here while its `ProductVersion` says otherwise, and this row is where that shows.
     Assert-Observed "exeVersion" (Get-ExecutableVersion $script:ProductRoot) (Get-VersionValue (Get-PackageVersion $BuiltMsi)).ToString()
 
     return "installed"
@@ -547,7 +633,7 @@ function Invoke-M4 {
     if (-not (Assert-CleanMachine $id)) { return "failed" }
 
     # D5's settle rule: the reading is taken before the install — the line count and the last line — and
-    # only a closing line appended after it closes the part. On this seed the part never opens (E22).
+    # only a closing line appended after it closes the part.
     $reading = Get-RetirePart
 
     $code = Install-Package $seed
@@ -568,14 +654,14 @@ function Invoke-M4 {
     }
 
     $opened = $false
-    $settled = $false
+    $retireState = ""
     $deadline = (Get-Date).AddSeconds($script:RetireHardBoundSeconds)
     $quiet = (Get-Date).AddSeconds($script:RetireQuietSeconds)
     while ((Get-Date) -lt $deadline) {
         $now = Get-RetirePart
         if ($now.lineCount -gt $reading.lineCount) {
             $opened = $true
-            if ($now.state -in @("done", "absent")) { $settled = $true; break }
+            if ($now.state -ne "pending") { $retireState = $now.state; break }
         }
         elseif ((Get-Date) -gt $quiet) {
             break
@@ -592,12 +678,15 @@ function Invoke-M4 {
     Assert-Observed "registrations" $rows.Count 1
     Assert-Observed "payloads" $payloads.Count 1
     Assert-Observed "bundleRows" $bundleRows.Count 0
-    Assert-Observed "retireSettled" $(if ($opened) { $settled } else { "absent" }) $null
-    Assert-Observed "retireLineCountDelta" ((Get-RetirePart).lineCount - $reading.lineCount) 0
+    # The part must CLOSE with the helper's `bundle: done`; its `error:` line is a failure of its own,
+    # and a log that never grew is a third outcome. The delta was once asserted as 0, which asserted
+    # the failure this case exists to catch (live run 2026-12-11, M4).
+    Assert-Observed "retirePart" $(if (-not $opened) { "not-opened" } elseif ($retireState -eq "done") { "settled" } else { "failed" }) "settled"
+    Assert-Observed "retireLineCountDelta" ((Get-RetirePart).lineCount - $reading.lineCount) $null
     Assert-Observed "seedCacheExists" $(if ($seedCachePath) { Test-FileExists $seedCachePath } else { $false }) $false
 
-    if ($opened -and -not $settled) {
-        Write-CaseFail $id "retire" "the log grew but printed no 'bundle: done' or 'bundle: absent' within $($script:RetireHardBoundSeconds) s"
+    if ($opened -and $retireState -ne "done") {
+        Write-CaseFail $id "retire" "the log grew but closed with no 'bundle: done' (state '$retireState', last line '$($now.lastLine)') within $($script:RetireHardBoundSeconds) s"
         return "failed"
     }
 
@@ -684,7 +773,7 @@ function Invoke-M7 {
     $entry = Get-PayloadEntry $state $script:CustomFolder
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
-    Assert-Observed "payloadRoot" $script:CustomFolder $null
+    Assert-Observed "payloadRoot" (Get-ObservedPayloadRoot $state) $script:CustomFolder
     Assert-Observed "payloadExists" ([bool]($entry -and $entry.exists)) $true
     Assert-Observed "foldersRooted" (Test-FoldersRooted $state.folders $script:CustomFolder) $true
     Assert-Observed "registrations" @(Get-RegisteredProducts $state).Count 1
@@ -692,13 +781,54 @@ function Invoke-M7 {
     return "installed"
 }
 
-function Stop-StartedExecutable([string]$Root) {
-    foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='DbClone.exe'" -ErrorAction SilentlyContinue)) {
-        $path = [string]$process.ExecutablePath
-        if (-not $path) { continue }
-        if (-not $path.StartsWith($Root.TrimEnd("\"), [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-        Write-Step "ending the process the run's /relaunch started: $path"
+# The run starts one process and must end it. `/relaunch` hands the application to `cmd start`, so it
+# lands detached a moment after the bundle exits and a single look loses that race; the call waits for
+# the process the case's own relaunch was told to start, ends it, and confirms it is gone. A run never
+# leaves an application open for an operator to close.
+function Get-StartedProcess([string]$Prefix) {
+    return @(Get-CimInstance Win32_Process -Filter "Name='DbClone.exe'" -ErrorAction SilentlyContinue |
+            Where-Object {
+                $path = [string]$_.ExecutablePath
+                $path -and $path.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
+            })
+}
+
+function Stop-StartedExecutable([string]$Root, [string]$Launched, [int]$WaitSeconds = 30) {
+    $prefix = $Root.TrimEnd("\")
+    $targets = @(Get-StartedProcess $prefix)
+
+    # `Launched` is the bootstrapper's own `exists=` reading: anything but `True` means it started
+    # nothing, so the wait would be spent on a process that is never coming.
+    if ($targets.Count -eq 0 -and $Launched -ne "True") {
+        Write-Step "no /relaunch process to end: the bootstrapper reported no executable to start"
+        return $true
+    }
+
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ($targets.Count -eq 0 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $targets = @(Get-StartedProcess $prefix)
+    }
+    if ($targets.Count -eq 0) {
+        Write-Step "no DbClone.exe appeared under $prefix within $WaitSeconds s; nothing to end"
+        return $true
+    }
+
+    foreach ($process in $targets) {
+        Write-Step "ending the process the run's /relaunch started: $($process.ExecutablePath) (pid $($process.ProcessId))"
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+
+    # A forced stop is a request; the evidence is the process being gone.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        $left = @(Get-StartedProcess $prefix | Where-Object { $targets.ProcessId -contains $_.ProcessId })
+        if ($left.Count -eq 0) {
+            Write-Step "the /relaunch process is gone"
+            return $true
+        }
+        if ((Get-Date) -ge $deadline) { return $false }
+        Start-Sleep -Milliseconds 500
     }
 }
 
@@ -752,7 +882,7 @@ function Invoke-M8 {
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     $transitionEntry = Get-PayloadEntry $state $script:TransitionFolder
-    Assert-Observed "payloadRoot" $script:TransitionFolder $null
+    Assert-Observed "payloadRoot" (Get-ObservedPayloadRoot $state) $script:TransitionFolder
     Assert-Observed "payloadExists" ([bool]($transitionEntry -and $transitionEntry.exists)) $true
     Assert-Observed "payloads" $payloads.Count 1
     Assert-Observed "defaultRootExists" ([bool]($defaultEntry -and $defaultEntry.exists)) $false
@@ -763,8 +893,12 @@ function Invoke-M8 {
     Assert-Observed "relaunchFolder" $relaunch $null
 
     # The custom-folder update's own cleanup runs before the reset: a process the run started is not the
-    # prohibition on uninstalling what the run did not install (W40).
-    Stop-StartedExecutable $script:TransitionFolder
+    # prohibition on uninstalling what the run did not install (W40). The update's `/relaunch` starts the
+    # application detached, so the call waits for it and confirms it ended.
+    if (-not (Stop-StartedExecutable $script:TransitionFolder ([string]$state.relaunch.exists))) {
+        Write-CaseFail $id "relaunch" "the application the run's /relaunch started is still running under $($script:TransitionFolder)"
+        return "failed"
+    }
 
     return "installed"
 }
@@ -818,7 +952,11 @@ function Invoke-M9 {
 
     $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
 
-    Assert-Observed "payloadRoot" $script:ProductRoot $null
+    # The folder the seed was given is the discriminator, so both sides are measured: which roots exist,
+    # and how many. A control that reports only the default root cannot show where the install went, and
+    # the folder it was given is the one fact the case exists to record.
+    Assert-Observed "payloadRoot" (Get-ObservedPayloadRoot $state) $null
+    Assert-Observed "payloads" @($state.payload | Where-Object { $_.exists }).Count $null
     Assert-Observed "payloadExists" ([bool]($defaultEntry -and $defaultEntry.exists)) $true
     Assert-Observed "markerInstallPath" (Get-MarkerValue $state "InstallPath") $null
 
@@ -859,6 +997,20 @@ function Compare-Baseline([string]$Id, $Baseline, $Identity) {
     }
 }
 
+# The one word a record was missing. `outcome` says what the case did (`installed`, `passed`,
+# `reported`); `verdict` says whether what it read is what the plan fixes, and it never reads `ok` for a
+# control case -- on M9 a match means the defect reproduced.
+function Get-CaseVerdict([string]$Id, [string]$Outcome) {
+    if ($Outcome -eq "skipped") { return "skipped" }
+    if ($Outcome -eq "failed") { return "failed" }
+
+    $row = @($script:Cases | Where-Object { $_.Id -eq $Id }) | Select-Object -First 1
+    if ($row -and $row["Control"]) { return "recorded" }
+    if ($script:Mismatches.Count -gt 0) { return "mismatch" }
+    if (@($script:Checks | Where-Object { $null -ne $_["ok"] }).Count -eq 0) { return "recorded" }
+    return "ok"
+}
+
 function Write-RunRecord([string]$Id, $Mode, [string]$Outcome, $Identity, $Baseline) {
     if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) {
         New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -869,8 +1021,11 @@ function Write-RunRecord([string]$Id, $Mode, [string]$Outcome, $Identity, $Basel
         name         = (Get-CaseName $Id)
         mode         = $Mode
         outcome      = $Outcome
+        verdict      = (Get-CaseVerdict $Id $Outcome)
         startedUtc   = $script:CaseStarted
         finishedUtc  = (Get-Date).ToUniversalTime().ToString("o")
+        reasons      = @($script:Reasons)
+        checks       = @($script:Checks)
         observations = $script:Observations
         identity     = $Identity
         baseline     = $Baseline
@@ -923,6 +1078,23 @@ if ($List) {
     exit 0
 }
 
+# The run writes the transcript the README's two commands are expected to leave (`D3`): beside the
+# records, so a `reported` case still has its reason after the window closes. A wrapper that already
+# transcribes passes `-NoTranscript` and keeps ownership of its own log.
+if (-not $NoTranscript) {
+    if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    }
+    try {
+        Start-Transcript -Path (Join-Path $OutDir "run.log") -Append -ErrorAction Stop | Out-Null
+        $script:OwnTranscript = $true
+        Write-Step "transcript: $(Join-Path $OutDir 'run.log')"
+    }
+    catch {
+        Write-Step "no transcript written: $($_.Exception.Message)"
+    }
+}
+
 if ($requested.Count -eq 0 -or $requested -contains "all") {
     $selected = $script:Schedule
 }
@@ -930,7 +1102,7 @@ else {
     $wanted = New-Object System.Collections.ArrayList
     foreach ($value in $requested) {
         $resolved = Resolve-CaseRequest $value
-        if (-not $resolved) { exit 1 }
+        if (-not $resolved) { Exit-Run 1 }
         if (-not $wanted.Contains($resolved)) { [void]$wanted.Add($resolved) }
     }
     # The order is the schedule's, never the order the operator typed (D5: the reset pair runs first).
@@ -939,12 +1111,12 @@ else {
 
 if (-not $BuiltMsi -or -not (Test-FileExists $BuiltMsi)) {
     Write-Host "Test-InstallerState.ps1 needs -BuiltMsi <file> (D6): the installer a case installs." -ForegroundColor Red
-    exit 1
+    Exit-Run 1
 }
 
 if (($selected -contains "M2" -or $selected -contains "M8") -and (-not $BuiltSetup -or -not (Test-FileExists $BuiltSetup))) {
     Write-Host "The clean bundle install and the custom-folder update install the bundle, so they need -BuiltSetup <file> (D6)." -ForegroundColor Red
-    exit 1
+    Exit-Run 1
 }
 
 Write-Host "Installer state matrix: $($selected.Count) case(s) — mode $(if ($Enforce) { 'enforce' } else { 'report' })" -ForegroundColor Cyan
@@ -963,6 +1135,8 @@ foreach ($id in $selected) {
 
     Reset-Observations
     $script:InstallAttempted = $false
+    $script:CurrentCaseId = $id
+    $script:InstallOrdinal = 0
     $script:CaseStarted = (Get-Date).ToUniversalTime().ToString("o")
     Write-Host "`n--- $($info.Name)  [$mode]" -ForegroundColor Cyan
 
@@ -1070,5 +1244,5 @@ Write-Host "`nInstaller state matrix finished: $($selected.Count) case(s), $($fa
 if ($failed.Count -gt 0) {
     Write-Host "  failed: $(($failed | ForEach-Object { Get-CaseName $_ }) -join ' | ')" -ForegroundColor Red
 }
-if ($enforcedFailure) { exit 1 }
-exit 0
+if ($enforcedFailure) { Exit-Run 1 }
+Exit-Run 0
