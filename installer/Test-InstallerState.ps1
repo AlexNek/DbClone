@@ -75,6 +75,16 @@ $script:CustomFolder = if ($CustomFolder) { $CustomFolder.TrimEnd("\") } else { 
 $script:TransitionFolder = if ($TransitionFolder) { $TransitionFolder.TrimEnd("\") } else { "" }
 $script:SeedFolder = if ($SeedFolder) { $SeedFolder.TrimEnd("\") } else { "" }
 
+# The run's first moment and the folders it may write. Each of these is a root an application this run
+# starts can land in; `Get-State` adds every payload root and marker it reads, so the list is what the run
+# actually touched rather than what one case guessed. With the start time they are how the run tells an
+# application IT started from one an operator had open before it.
+$script:RunStart = Get-Date
+$script:RunRoots = New-Object System.Collections.ArrayList
+foreach ($knownRoot in @($script:ProductRoot, $script:CustomFolder, $script:TransitionFolder, $script:SeedFolder)) {
+    if ($knownRoot) { [void]$script:RunRoots.Add($knownRoot) }
+}
+
 if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) "artifacts\installer-state" }
 $script:BaselineDir = Join-Path $PSScriptRoot "tests"
 
@@ -176,9 +186,45 @@ function Exit-Run([int]$code) {
 
 # --- processes and versions -----------------------------------------------------------------------
 
+# The started process's own exit code, and no wait beyond that process: `Start-Process -Wait` under
+# Windows PowerShell 5.1 does not return when the started process exits -- it returns when everything the
+# start left behind has gone too. The live run of 2026-12-12 measured it on `M8`: the bundle logged
+# `Exit code: 0x0` at 21:28:04 and its `/relaunch` started the application at 21:28:12, the case did not
+# move again until that window was closed by hand at 21:30:24, and the sweep sent to end the window
+# therefore ran after it was already gone. `/relaunch` is a detached `cmd start` by design, so the wait
+# must be the started process's own: `Process.WaitForExit()` waits for that process only (measured here:
+# 0.6 s against a parent whose detached child ran 25 s, where `-Wait` took 31 s).
 function Invoke-Process([string]$File, [string]$Arguments) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-    return $process.ExitCode
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $File
+    $info.Arguments = $Arguments
+    $info.UseShellExecute = $false
+
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $process.WaitForExit()
+        return $process.ExitCode
+    }
+    finally { $process.Dispose() }
+}
+
+# The executable a `QuietUninstallString` names. Burn writes it quoted
+# (`"C:\ProgramData\Package Cache\{…}\DbClone-Setup-1.5.2.exe" /quiet /norestart`); an unquoted string
+# is taken whole when it is a file, and only then up to its first space.
+function Get-UninstallerPath([string]$Line) {
+    if (-not $Line) { return "" }
+    $text = $Line.Trim()
+
+    if ($text.StartsWith('"')) {
+        $end = $text.IndexOf('"', 1)
+        if ($end -gt 1) { return $text.Substring(1, $end - 1) }
+        return ""
+    }
+
+    if (Test-FileExists $text) { return $text }
+    $space = $text.IndexOf(" ")
+    if ($space -gt 0) { return $text.Substring(0, $space) }
+    return $text
 }
 
 function Get-VersionValue([string]$Value) {
@@ -234,8 +280,24 @@ function Get-ExpectedPackagePath([string]$Explicit, [string]$FileName) {
 
 # --- the machine ----------------------------------------------------------------------------------
 
+function Add-RunRoot([string]$Root) {
+    if (-not $Root) { return }
+    $value = $Root.TrimEnd("\")
+    if (-not $value) { return }
+    if (-not $script:RunRoots.Contains($value)) { [void]$script:RunRoots.Add($value) }
+}
+
 function Get-State([string[]]$Roots) {
-    return New-InstallerState -DeclaredRoot $Roots -StartMenuFolder $script:DefaultStartMenu
+    foreach ($root in @($Roots)) { Add-RunRoot $root }
+    $state = New-InstallerState -DeclaredRoot $Roots -StartMenuFolder $script:DefaultStartMenu
+    # A root the machine shows is a folder this run wrote whether or not the case declared it: the
+    # product's own marker and every payload root are read here, and a relaunched application is judged
+    # against the folders the run actually touched.
+    foreach ($entry in @($state.payload)) { Add-RunRoot ([string]$entry.root) }
+    foreach ($marker in @($state.markers)) {
+        if ($marker.name -ieq "InstallPath") { Add-RunRoot ([string]$marker.value) }
+    }
+    return $state
 }
 
 function Get-RegisteredProducts($State, [string]$Prefix = $script:Prefix) {
@@ -406,9 +468,31 @@ function Uninstall-Msi([string]$ProductCode) {
 }
 
 function Reset-Machine([string]$Id) {
+    # Before the uninstalls: an application the run started holds the payload it has to be removed from, and
+    # a window left open is the one residue an operator should never have to clear. The case that starts an
+    # application ends it itself; this pass catches what that case missed, and two seconds is the grace a
+    # `cmd start` needs before it is given up on.
+    $sweep = Stop-RunStartedApplications $Id 2
+    if (-not $sweep.ended) {
+        Write-CaseFail $Id "reset" "an application the run started is still running, so the uninstalls below may be refused"
+    }
+
+    # A bundle's `QuietUninstallString` names the copy in `%ProgramData%\Package Cache`, and the case
+    # whose built package retires that bundle deletes the copy -- `M4` records `seedCacheExists` false.
+    # The step then has nothing to run, and `cmd /c` answered `The system cannot find the path
+    # specified.` into a run that had passed. So the path is read from the string, a path that is gone is
+    # a settled no-op, and the exit code of one that runs is a verdict instead of being dropped.
     foreach ($line in $script:BundleUninstall) {
+        $exe = Get-UninstallerPath $line
+        if (-not $exe -or -not (Test-FileExists $exe)) {
+            Write-Step "$(Get-CaseName $Id) reset: no bundle uninstaller to run — '$exe' is gone, retired with the registration it belonged to"
+            continue
+        }
         Write-Step "$(Get-CaseName $Id) reset: the bundle's own uninstaller"
-        $null = Invoke-Process "cmd.exe" "/c `"$line`""
+        $code = Invoke-Process "cmd.exe" "/c `"$line`""
+        if ($script:RebootExitCodes -notcontains $code) {
+            Write-CaseFail $Id "reset" "the bundle's own uninstaller returned $code"
+        }
     }
     foreach ($code in $script:Uninstall) {
         Write-Step "$(Get-CaseName $Id) reset: msiexec /x $code"
@@ -469,6 +553,14 @@ function Get-ExecutableVersion([string]$Root) {
     $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     $value = if ($info.ProductVersion) { $info.ProductVersion } else { $info.FileVersion }
     return (Get-VersionValue $value).ToString()
+}
+
+# Recorded, never asserted: how many files live under a folder (M8's engine: `plugins\`). A window that
+# opens with "No database engine is installed" is answered by this number and by nothing else a record
+# carries, so the case reads it even though the plan fixes no value for it.
+function Get-FileCountUnder([string]$Folder) {
+    if (-not (Test-FolderExists $Folder)) { return 0 }
+    return @(Get-ChildItem -LiteralPath $Folder -Recurse -File -ErrorAction SilentlyContinue).Count
 }
 
 # `DisplayIcon` is `%path%` or `%path%,<index>`; the payload-root assertion is about the path.
@@ -782,59 +874,110 @@ function Invoke-M7 {
 }
 
 # The run starts one process and must end it. `/relaunch` hands the application to `cmd start`, so it
-# lands detached a moment after the bundle exits and a single look loses that race; the call waits for
-# the process the case's own relaunch was told to start, ends it, and confirms it is gone. A run never
-# leaves an application open for an operator to close.
+# lands detached a moment after the bundle exits and a single look loses that race; the folder it lands in
+# is the product's own reading, not the folder the case installed into. The live run of 2026-12-12 showed
+# both limits at once: M8 read `relaunchFolder = C:\DbCloneTest`, its search there found nothing, and an
+# application the run had started was left open for the operator to close.
 #
-# The predicate is the packaged executable's own path, not a folder prefix: a prefix also takes the
-# `DbClone.exe` of a sibling folder whose name merely begins with the same text (`C:\DbCloneTest2`).
-function Get-StartedProcess([string]$Folder) {
-    if (-not $Folder) { return @() }
-    $root = if ($Folder.Length -gt 3) { $Folder.TrimEnd("\") } else { $Folder }
-    $target = Join-Path $root "DbClone.exe"
-    return @(Get-CimInstance Win32_Process -Filter "Name='DbClone.exe'" -ErrorAction SilentlyContinue |
-            Where-Object {
-                $path = [string]$_.ExecutablePath
-                $path -and $path -ieq $target
+# So the question is never "is it under the folder I expected". Every folder this run wrote is a root
+# (`Add-RunRoot`, fed by the case's own `Get-State`), and an application whose own path is
+# `<one of the run's roots>\DbClone.exe` is the run's -- the packaged executable's exact path, never a
+# folder prefix, because a prefix also takes `C:\DbCloneTest2`'s. A path the reader cannot obtain at all is
+# admitted only when the process started no earlier than the run, so an operator's own application is not
+# touched. `Get-Process` is the source, not WMI: a Winmgmt that stalls or refuses an answer is one more way
+# to lose the process the run must end.
+function Get-RunStartedApplication {
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($process in @(Get-Process -Name "DbClone" -ErrorAction SilentlyContinue)) {
+        $path = ""
+        try { $path = [string]$process.Path } catch { }
+        $started = $null
+        try { $started = $process.StartTime } catch { }
+
+        $ours = $false
+        if ($path) {
+            foreach ($root in $script:RunRoots) {
+                if ($path -ieq (Join-Path $root "DbClone.exe")) { $ours = $true; break }
+            }
+        }
+        elseif ($started -and $started -ge $script:RunStart) {
+            $ours = $true
+        }
+        if (-not $ours) { continue }
+
+        [void]$rows.Add([pscustomobject]@{
+                processId = $process.Id
+                path      = $path
+                started   = $started
             })
+    }
+    return @($rows)
 }
 
-function Stop-StartedExecutable([string]$Root, [string]$Launched, [int]$WaitSeconds = 30) {
-    $prefix = $Root.TrimEnd("\")
-    $targets = @(Get-StartedProcess $Root)
-
-    # `Launched` is the bootstrapper's own `exists=` reading: anything but `True` means it started
-    # nothing, so the wait would be spent on a process that is never coming.
-    if ($targets.Count -eq 0 -and $Launched -ne "True") {
-        Write-Step "no /relaunch process to end: the bootstrapper reported no executable to start"
-        return $true
+# Both files a started application is known by: the bootstrapper's relaunch channel in `%TEMP%` and the
+# application's own log under `%LOCALAPPDATA%\DbClone\logs`. The reset deletes exactly those as "written by
+# this run", so a case that starts an application copies them into the records first -- `run-all.ps1`
+# returns `<records>\logs\*.log` to the operator, and which executable ran is the one fact a missing window
+# cannot be reconstructed without.
+function Save-RunApplicationEvidence([string]$Id) {
+    $directory = Join-Path $OutDir "logs"
+    if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
     }
 
+    $channel = Join-Path $env:TEMP "dbclone-relaunch.log"
+    if (Test-FileExists $channel) {
+        $target = Join-Path $directory "$Id-relaunch-channel.log"
+        Copy-Item -LiteralPath $channel -Destination $target -Force -ErrorAction SilentlyContinue
+        Write-Step "kept the bootstrapper's relaunch channel: $target"
+    }
+
+    $appLogs = Join-Path (Join-Path $env:LOCALAPPDATA "DbClone") "logs"
+    foreach ($file in @(Get-ChildItem -LiteralPath $appLogs -Filter *.log -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $script:RunStart })) {
+        $target = Join-Path $directory "$Id-app-$($file.Name)"
+        Copy-Item -LiteralPath $file.FullName -Destination $target -Force -ErrorAction SilentlyContinue
+        Write-Step "kept the application's own log: $target"
+    }
+}
+
+# How many applications the sweep found and whether they are gone. A found process is ended on the next
+# poll (250 ms), not after the wait; `WaitSeconds` is only how long an application is allowed to take to
+# appear. Zero is the "has one appeared by now" question a reset asks; a case that starts one gives it the
+# time to wait.
+function Stop-RunStartedApplications([string]$Id, [int]$WaitSeconds = 30) {
+    $label = if ($Id) { Get-CaseName $Id } else { "the run" }
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    $targets = @(Get-RunStartedApplication)
     while ($targets.Count -eq 0 -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-        $targets = @(Get-StartedProcess $Root)
-    }
-    if ($targets.Count -eq 0) {
-        Write-Step "no DbClone.exe appeared under $prefix within $WaitSeconds s; nothing to end"
-        return $true
+        Start-Sleep -Milliseconds 250
+        $targets = @(Get-RunStartedApplication)
     }
 
-    foreach ($process in $targets) {
-        Write-Step "ending the process the run's /relaunch started: $($process.ExecutablePath) (pid $($process.ProcessId))"
-        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    if ($targets.Count -eq 0) {
+        return [ordered]@{ found = 0; ended = $true }
+    }
+
+    foreach ($target in $targets) {
+        $where = if ($target.path) { $target.path } else { "(path not readable)" }
+        Write-Step "$label ends the application it started: $where (pid $($target.processId))"
+        Stop-Process -Id $target.processId -Force -ErrorAction SilentlyContinue
     }
 
     # A forced stop is a request; the evidence is the process being gone.
+    $ids = @($targets | ForEach-Object { $_.processId })
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {
-        $left = @(Get-StartedProcess $Root | Where-Object { $targets.ProcessId -contains $_.ProcessId })
+        $left = @(Get-RunStartedApplication | Where-Object { $ids -contains $_.processId })
         if ($left.Count -eq 0) {
-            Write-Step "the /relaunch process is gone"
-            return $true
+            Write-Step "${label}: the application it started is gone"
+            return [ordered]@{ found = $targets.Count; ended = $true }
         }
-        if ((Get-Date) -ge $deadline) { return $false }
-        Start-Sleep -Milliseconds 500
+        if ((Get-Date) -ge $deadline) {
+            Write-Step "${label}: pid $(($left | ForEach-Object { $_.processId }) -join ', ') is still running after a forced stop"
+            return [ordered]@{ found = $targets.Count; ended = $false }
+        }
+        Start-Sleep -Milliseconds 250
     }
 }
 
@@ -871,8 +1014,18 @@ function Invoke-M8 {
         return "skipped"
     }
 
-    # The updater's own switches: no /quiet, and /relaunch is what starts the app and logs a line.
-    $code = Invoke-Process $BuiltSetup "/passive /norestart /relaunch"
+    # D5's settle rule applied to the relaunch channel: the reading is taken before the update, and only a
+    # line appended after it is this update's own (W44). `%TEMP%\dbclone-relaunch.log` is append-only and
+    # outlives the product, so without this an earlier run's `exists=True` names its folder for this one and
+    # the search goes where nothing was started.
+    $reading = Get-RelaunchPart
+
+    # The updater's own switches -- no /quiet, and /relaunch is what starts the application -- plus the
+    # bundle's own log: the live run of 2026-12-12 held this case for five and a half minutes and its
+    # record carried no Burn log for the update, so nothing could say what happened inside it.
+    $log = Get-PackageLogPath $BuiltSetup
+    Write-Step "package log: $log"
+    $code = Invoke-Process $BuiltSetup "/passive /norestart /relaunch -log `"$log`""
     if ($script:RebootExitCodes -notcontains $code) {
         Write-CaseFail $id "install" "$(Split-Path -Leaf $BuiltSetup) returned $code"
         return "failed"
@@ -884,7 +1037,10 @@ function Invoke-M8 {
     $payloads = @($state.payload | Where-Object { $_.exists })
     $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
     $marker = Get-MarkerValue $state "InstallPath"
-    $relaunch = ([string]$state.relaunch.folder).TrimEnd("\")
+
+    $relaunchNow = Get-RelaunchPart
+    $relaunchFresh = ($relaunchNow.lineCount -gt $reading.lineCount)
+    $relaunch = if ($relaunchFresh) { ([string]$relaunchNow.folder).TrimEnd("\") } else { "" }
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     $transitionEntry = Get-PayloadEntry $state $script:TransitionFolder
@@ -897,13 +1053,30 @@ function Invoke-M8 {
     Assert-Observed "visibleRegistrations" $visible.Count 1
     Assert-Observed "markerInstallPath" $marker $null
     Assert-Observed "relaunchFolder" $relaunch $null
+    Assert-Observed "relaunchLines" ($relaunchNow.lineCount - $reading.lineCount) $null
+    # Recorded, never asserted: the engine's files under the folder the update kept. This is the reading
+    # that answers a window opened with "No database engine is installed", and the live run of 2026-12-12
+    # carried nothing that could say whether the update had installed the engine at all.
+    Assert-Observed "engineFiles" (Get-FileCountUnder (Join-Path $script:TransitionFolder "plugins")) $null
 
-    # The custom-folder update's own cleanup runs before the reset: a process the run started is not the
-    # prohibition on uninstalling what the run did not install (W40). The update's `/relaunch` starts the
-    # application detached, so the call waits for it and confirms it ended. The folder is the run's own
-    # `relaunch.folder` reading, which is where the bootstrapper actually started the executable.
-    if (-not (Stop-StartedExecutable $relaunch ([string]$state.relaunch.exists))) {
-        Write-CaseFail $id "relaunch" "the application the run's /relaunch started is still running under $relaunch"
+    # The update's own cleanup runs before the reset: a process the run started is not the prohibition on
+    # uninstalling what the run did not install (W40). The sweep is given no folder -- it ends what this run
+    # started under any root the run wrote, wherever the product's own reading put it -- and the
+    # application's logs are copied into the records before the reset deletes them.
+    $sweep = Stop-RunStartedApplications $id
+    Save-RunApplicationEvidence $id
+    Assert-Observed "applicationsFound" $sweep.found $null
+
+    if (-not $relaunchFresh) {
+        Write-CaseFail $id "relaunch" "the update wrote no line to the bootstrapper's relaunch channel: its folder and exists= reading would be an earlier run's"
+        return "failed"
+    }
+    if ($sweep.found -eq 0 -and $relaunchNow.exists -eq "True") {
+        Write-CaseFail $id "relaunch" "the bootstrapper logged exists=True and no DbClone.exe appeared within the wait"
+        return "failed"
+    }
+    if (-not $sweep.ended) {
+        Write-CaseFail $id "relaunch" "the application the run's /relaunch started is still running after a forced stop"
         return "failed"
     }
 
@@ -1272,6 +1445,14 @@ foreach ($id in $selected) {
         Write-CaseReport $id ($script:Mismatches -join '; ')
     }
     Write-RunRecord $id $mode "reported" $identity $baseline
+}
+
+# The run's last look, and the only one after the loop: a `/relaunch` application that was still starting
+# when its case gave up would land here. `Reset-AfterRun.ps1` ends files and registrations, never a process,
+# so the matrix ends its own before it reports.
+$finalSweep = Stop-RunStartedApplications "" 10
+if (-not $finalSweep.ended) {
+    Write-Host "  an application the run started is still running after a forced stop." -ForegroundColor Red
 }
 
 Write-Host "`nInstaller state matrix finished: $($selected.Count) case(s), $($failed.Count) failed." -ForegroundColor Cyan

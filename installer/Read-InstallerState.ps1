@@ -397,15 +397,19 @@ function Get-MarkerRows {
 }
 
 # The bootstrapper appends one line per event to `%TEMP%\dbclone-relaunch.log`; a run without
-# `/relaunch` writes no `relaunch:` line at all, leaving both fields empty.
+# `/relaunch` writes no `relaunch:` line at all, leaving both fields empty. `lineCount` exists for the
+# reason the retire part carries one: the file is append-only and outlives the product, so a run may only
+# trust a line appended after the reading it took before the install (`W44`).
 function Get-RelaunchPart {
     $path = Join-Path $env:TEMP "dbclone-relaunch.log"
     $present = Test-Path -LiteralPath $path -PathType Leaf
     $folder = ""
     $exists = ""
+    $lines = @()
 
     if ($present) {
-        $line = Get-Content -LiteralPath $path -ErrorAction SilentlyContinue |
+        $lines = @(Get-Content -LiteralPath $path -ErrorAction SilentlyContinue)
+        $line = $lines |
             Where-Object { $_ -match "^[^\s]+\s+relaunch: " } |
             Select-Object -Last 1
         if ($line) {
@@ -419,7 +423,7 @@ function Get-RelaunchPart {
         }
     }
 
-    return [ordered]@{ present = $present; folder = $folder; exists = $exists }
+    return [ordered]@{ present = $present; folder = $folder; exists = $exists; lineCount = $lines.Count }
 }
 
 # The helper appends `started for <name>`, the mutex wait's result and `bundle: <command>`, then
