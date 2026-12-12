@@ -36,6 +36,7 @@ $MsiPlatform = switch ($Runtime) {
 # GitVersion.Tool is declared in .config/dotnet-tools.json (6.x, matching
 # GitVersion.MsBuild), so local builds resolve the same version as CI
 # without requiring a global tool install.
+$explicitVersion = [bool]$Version
 if (-not $Version) {
     try {
         Push-Location $Root
@@ -56,6 +57,22 @@ if (-not $Version) {
 }
 
 Write-Host "`n=== Building DbClone WiX Installer v$Version ($Runtime) ===" -ForegroundColor Green
+
+# A requested version must reach the payload, not only the package's own fields.
+# GitVersion.MsBuild sets AssemblyVersion/FileVersion/InformationalVersion from the repository, and a
+# task's assignment beats a value the build script passes unless the value is a global property, which
+# the task cannot overwrite. Without these, `-Version 1.5.4` produced an MSI whose ProductVersion was
+# 1.5.4 and whose installed DbClone.exe reported `1.0.0+Branch.master...` - read by feature 17's first
+# live reading of a clean install (M1's `exeVersion`) and by the in-application update check. A run
+# without -Version keeps GitVersion's own values, build metadata included.
+$publishVersionArguments = @("-p:Version=$Version")
+if ($explicitVersion) {
+    $publishVersionArguments += @(
+        "-p:AssemblyVersion=$Version",
+        "-p:FileVersion=$Version",
+        "-p:InformationalVersion=$Version"
+    )
+}
 
 # The default platform keeps the historical artifact name (no suffix) so
 # existing links, docs and the autoupdate fallback keep working; other
@@ -98,7 +115,7 @@ dotnet publish "$Root\src\DbClone.UI\DbClone.UI.csproj" `
     --self-contained true `
     -p:PublishSingleFile=false `
     -p:PublishDir=bin/publish `
-    -p:Version=$Version
+    @publishVersionArguments
 
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
@@ -120,6 +137,15 @@ if ($LASTEXITCODE -ne 0) { throw "MSI build failed" }
 # tables are what the user receives.
 & "$Root\installer\verify-installer-payload.ps1" -MsiPath "$Root\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi"
 if ($LASTEXITCODE -ne 0) { throw "The built MSI carries no database engine" }
+
+# The declarations the package makes about itself, and the pair it forms with the bundle, are checked on
+# the MSI this run built: identity, payload, folder, icon and the bundle<->MSI pair table (feature 17).
+& "$Root\installer\Test-InstallerDeclarations.ps1" `
+    -MsiPath "$Root\installer\DbClone.Installer.Msi\bin\Release\DbClone.msi" `
+    -Version $Version `
+    -PublishDir "$Root\src\DbClone.UI\bin\publish" `
+    -Runtime $Runtime
+if ($LASTEXITCODE -ne 0) { throw "The built MSI does not declare what the bundle and the product require" }
 
 # --- Step 4: Publish Installer UI (self-contained single-file) ---
 Write-Host "`n[4/5] Publishing Installer UI..." -ForegroundColor Cyan

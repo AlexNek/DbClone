@@ -9,6 +9,14 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="DbCloneMenuFolder" Name="DbClone" />
     </StandardDirectory>
+
+    <!-- The icon the Apps & features entry draws (Bug 05, ArpIcon.wxs). It is
+         installed here, outside INSTALLFOLDER, so the entry keeps its icon when
+         the application's own files are replaced - and because a file the
+         package owns is the only kind of path it may name. -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DbCloneDataFolder" Name="DbClone" />
+    </StandardDirectory>
   </Fragment>
 
 </Wix>
