@@ -423,9 +423,11 @@ function Get-RelaunchPart {
 }
 
 # The helper appends `started for <name>`, the mutex wait's result and `bundle: <command>`, then
-# closes with `bundle: done` — or `error: <message>` when a step failed. A machine without a DbClone
-# bundle row gets no log at all, so a missing log is `pending`, never a verdict. `lineCount` exists so
-# a run can tell its own closing line from one an earlier run left.
+# closes with `bundle: done` — or `error: <message>` when a step failed. A view's read failure is
+# recoverable (`error: Registry64: ...` and the helper goes on to the other view), so it is never a
+# verdict by itself. A machine without a DbClone bundle row gets no log at all, so a missing log is
+# `pending`, never a verdict. `lineCount` exists so a run can tell its own closing line from one an
+# earlier run left.
 function Get-RetirePart {
     $present = Test-Path -LiteralPath $script:LegacyRetireLog -PathType Leaf
     $lines = @()
@@ -439,7 +441,7 @@ function Get-RetirePart {
     $state = "pending"
     if ($last -match "^bundle: done") { $state = "done" }
     elseif ($last -match "^bundle: none") { $state = "none" }
-    elseif ($last -match "^error: ") { $state = "failed" }
+    elseif ($last -match "^error: " -and $last -notmatch "^error: Registry(?:32|64): ") { $state = "failed" }
 
     return [ordered]@{
         present   = $present

@@ -236,11 +236,14 @@ $expectedSet = @($publish | Sort-Object -Unique)
 $missing = @($expectedSet | Where-Object { $packageSet -notcontains $_ })
 $extra = @($packageSet | Where-Object { $expectedSet -notcontains $_ })
 # The files installed outside `INSTALLFOLDER` are named, never merely tolerated: the icon is the only
-# one, so a second file appearing there is a change the gate rejects.
-$elsewhereMissing = @(if ($package.Elsewhere -notcontains $script:PayloadIconFile) { $script:PayloadIconFile })
+# one, so a second file appearing there is a change the gate rejects. The icon is also counted rather
+# than merely searched: two rows carrying its name would install it twice and still read as present
+# and alone to a set test.
+$elsewhereIcons = @($package.Elsewhere | Where-Object { $_ -eq $script:PayloadIconFile })
+$elsewhereMissing = @(if ($elsewhereIcons.Count -eq 0) { $script:PayloadIconFile })
 $elsewhereExtra = @($package.Elsewhere | Where-Object { $_ -ne $script:PayloadIconFile })
 
-if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolder.Count -gt 0 -or $elsewhereMissing.Count -gt 0 -or $elsewhereExtra.Count -gt 0) {
+if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolder.Count -gt 0 -or $elsewhereMissing.Count -gt 0 -or $elsewhereExtra.Count -gt 0 -or $elsewhereIcons.Count -gt 1) {
     $detail = New-Object System.Collections.ArrayList
     if ($missing.Count -gt 0) {
         [void]$detail.Add("$($missing.Count) published file(s) missing from the package, e.g. $($missing[0..([Math]::Min(4, $missing.Count - 1))] -join ', ')")
@@ -256,6 +259,9 @@ if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or $package.OutsideInstallFolde
     }
     if ($elsewhereExtra.Count -gt 0) {
         [void]$detail.Add("$($elsewhereExtra.Count) file(s) install outside the install folder besides the icon, e.g. $($elsewhereExtra[0..([Math]::Min(4, $elsewhereExtra.Count - 1))] -join ', ')")
+    }
+    if ($elsewhereIcons.Count -gt 1) {
+        [void]$detail.Add("the icon '$($script:PayloadIconFile)' installs outside the install folder on $($elsewhereIcons.Count) rows, not exactly one")
     }
     Write-Fail "payload: $($detail -join '; ')"
     [void]$failures.Add("payload")

@@ -24,6 +24,10 @@
 # is the service's own temp folder, not the operator's. Only read access is used on the machine's
 # registrations: no key is written or deleted by this script. The leftover's own uninstaller owns
 # that.
+#
+# %ProgramData% itself is where that path can be taken away: it lets a standard user create a folder
+# there and keep it. A folder this product did not create is therefore not trusted (see
+# `Test-OwnedPath`), and on such a machine this copy writes no log and retires nothing.
 
 param(
     [switch]$Detached
@@ -32,9 +36,33 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $productNamePrefix = 'DbClone'
-$logDirectory = Join-Path $env:ProgramData 'DbClone\installer'
-New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+$logStore = Join-Path $env:ProgramData 'DbClone'
+$logDirectory = Join-Path $logStore 'installer'
 $log = Join-Path $logDirectory 'DbClone-legacy-retire.log'
+
+# A path that already exists is not thereby this product's: a line appended through a folder a
+# standard user planted - or through a reparse point they placed in it - is a SYSTEM write nobody
+# asked for, and a log they can still edit is not evidence. Every existing part of the path must be
+# owned by SYSTEM, Administrators or TrustedInstaller and carry no reparse point. The owner cannot be
+# forged into that set: giving a file an owner other than yourself needs a privilege a standard user
+# does not hold. A refused path gets no log and no retirement - silence is the one outcome the log
+# exists to rule out, so it is chosen only for a machine whose ProgramData this product does not own.
+function Test-OwnedPath([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $true }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false }
+    try { $owner = (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+    catch { return $false }
+    return @(
+        'S-1-5-18',
+        'S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    ) -contains $owner
+}
+
+if (-not (Test-OwnedPath $logStore) -or -not (Test-OwnedPath $logDirectory)) { exit 1 }
+
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 
 function Add-Part([string]$Text) {
     Add-Content -LiteralPath $log -Value $Text
@@ -55,8 +83,10 @@ if (-not $Detached) {
         $relaunch.WorkingDirectory = $PSScriptRoot
         $relaunch.UseShellExecute = $false
         $relaunch.CreateNoWindow = $true
-        $child = [System.Diagnostics.Process]::Start($relaunch)
-        Add-Part ('detached: pid=' + $child.Id)
+        # Nothing is appended after the launch: the detached copy is the log's only writer from this
+        # point, so a line written from this side can never land after the child's closing marker.
+        # The child's own `started:` line names the pid this copy would have named.
+        $null = [System.Diagnostics.Process]::Start($relaunch)
         exit 0
     }
     catch {
@@ -146,6 +176,10 @@ try {
     Add-Part ('wait for Global\_MSIExecute released: ' + $released)
     if (-not $released) { exit 9 }
 
+    # The wait is the whole acquisition: the leftover's uninstaller takes this same mutex itself, so
+    # holding it here would block that uninstaller for as long as it runs.
+    $mutex.ReleaseMutex()
+
     Add-Part ('bundle: ' + $command)
     $run = New-Object System.Diagnostics.ProcessStartInfo
     $run.FileName = $uninstaller
@@ -155,6 +189,13 @@ try {
     $process = [System.Diagnostics.Process]::Start($run)
     $process.WaitForExit()
     Add-Part ('bundle: exit ' + $process.ExitCode)
+    # The uninstaller's own success codes, the ones the harness accepts for an uninstall: 0, "already
+    # absent" (1605) and the two reboot results. Anything else did not retire the row, so the log must
+    # not close with `bundle: done` -- the one line the harness reads as the part having settled.
+    if (@(0, 1605, 3010, 1641) -notcontains $process.ExitCode) {
+        Add-Part ('error: bundle uninstaller exit ' + $process.ExitCode)
+        exit 1
+    }
     Add-Part 'bundle: done'
 }
 catch {

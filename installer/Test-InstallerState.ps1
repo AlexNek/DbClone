@@ -785,17 +785,23 @@ function Invoke-M7 {
 # lands detached a moment after the bundle exits and a single look loses that race; the call waits for
 # the process the case's own relaunch was told to start, ends it, and confirms it is gone. A run never
 # leaves an application open for an operator to close.
-function Get-StartedProcess([string]$Prefix) {
+#
+# The predicate is the packaged executable's own path, not a folder prefix: a prefix also takes the
+# `DbClone.exe` of a sibling folder whose name merely begins with the same text (`C:\DbCloneTest2`).
+function Get-StartedProcess([string]$Folder) {
+    if (-not $Folder) { return @() }
+    $root = if ($Folder.Length -gt 3) { $Folder.TrimEnd("\") } else { $Folder }
+    $target = Join-Path $root "DbClone.exe"
     return @(Get-CimInstance Win32_Process -Filter "Name='DbClone.exe'" -ErrorAction SilentlyContinue |
             Where-Object {
                 $path = [string]$_.ExecutablePath
-                $path -and $path.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
+                $path -and $path -ieq $target
             })
 }
 
 function Stop-StartedExecutable([string]$Root, [string]$Launched, [int]$WaitSeconds = 30) {
     $prefix = $Root.TrimEnd("\")
-    $targets = @(Get-StartedProcess $prefix)
+    $targets = @(Get-StartedProcess $Root)
 
     # `Launched` is the bootstrapper's own `exists=` reading: anything but `True` means it started
     # nothing, so the wait would be spent on a process that is never coming.
@@ -807,7 +813,7 @@ function Stop-StartedExecutable([string]$Root, [string]$Launched, [int]$WaitSeco
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     while ($targets.Count -eq 0 -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
-        $targets = @(Get-StartedProcess $prefix)
+        $targets = @(Get-StartedProcess $Root)
     }
     if ($targets.Count -eq 0) {
         Write-Step "no DbClone.exe appeared under $prefix within $WaitSeconds s; nothing to end"
@@ -822,7 +828,7 @@ function Stop-StartedExecutable([string]$Root, [string]$Launched, [int]$WaitSeco
     # A forced stop is a request; the evidence is the process being gone.
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {
-        $left = @(Get-StartedProcess $prefix | Where-Object { $targets.ProcessId -contains $_.ProcessId })
+        $left = @(Get-StartedProcess $Root | Where-Object { $targets.ProcessId -contains $_.ProcessId })
         if ($left.Count -eq 0) {
             Write-Step "the /relaunch process is gone"
             return $true
@@ -894,9 +900,10 @@ function Invoke-M8 {
 
     # The custom-folder update's own cleanup runs before the reset: a process the run started is not the
     # prohibition on uninstalling what the run did not install (W40). The update's `/relaunch` starts the
-    # application detached, so the call waits for it and confirms it ended.
-    if (-not (Stop-StartedExecutable $script:TransitionFolder ([string]$state.relaunch.exists))) {
-        Write-CaseFail $id "relaunch" "the application the run's /relaunch started is still running under $($script:TransitionFolder)"
+    # application detached, so the call waits for it and confirms it ended. The folder is the run's own
+    # `relaunch.folder` reading, which is where the bootstrapper actually started the executable.
+    if (-not (Stop-StartedExecutable $relaunch ([string]$state.relaunch.exists))) {
+        Write-CaseFail $id "relaunch" "the application the run's /relaunch started is still running under $relaunch"
         return "failed"
     }
 
@@ -1120,6 +1127,21 @@ if (($selected -contains "M2" -or $selected -contains "M8") -and (-not $BuiltSet
 }
 
 Write-Host "Installer state matrix: $($selected.Count) case(s) — mode $(if ($Enforce) { 'enforce' } else { 'report' })" -ForegroundColor Cyan
+
+# A run's record set is this run's: the case records an earlier matrix left are removed before the
+# first case runs, because `Reset-AfterRun.ps1` dates its user-data cleanup from the earliest record
+# and a stale one would reach back past the files an operator saved between the two runs. A partial
+# run (`-Case ...`) therefore leaves the cases it did not run with no record -- which the reset reads
+# as "not this run's package", never as an older starting point. The baselines under `tests\` and the
+# transcript are not touched.
+if (Test-Path -LiteralPath $OutDir -PathType Container) {
+    foreach ($row in $script:Cases) {
+        $stale = Join-Path $OutDir "$($row.Id).json"
+        if (Test-Path -LiteralPath $stale -PathType Leaf) {
+            Remove-Item -LiteralPath $stale -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 # The uninstall case only runs as the clean install's pair; its premise is that installation (D5, W37).
 $script:M1Ran = $false

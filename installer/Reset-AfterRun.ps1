@@ -183,6 +183,9 @@ function Get-RunRecords {
     if (-not (Test-Path -LiteralPath $script:OutDir -PathType Container)) { return @() }
     $rows = New-Object System.Collections.ArrayList
     foreach ($file in (Get-ChildItem -LiteralPath $script:OutDir -Filter *.json -File -ErrorAction SilentlyContinue)) {
+        # `reset.json` is this script's own verdict, never a case record: counting it would add a record
+        # the run never wrote, and an older run's reset would date this run's cleanup window.
+        if ($file.Name -ieq "reset.json") { continue }
         try { [void]$rows.Add((Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json)) }
         catch { Write-Step "unreadable record, skipped: $($file.Name)" }
     }
