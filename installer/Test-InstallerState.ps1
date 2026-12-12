@@ -1134,6 +1134,18 @@ Write-Host "Installer state matrix: $($selected.Count) case(s) — mode $(if ($E
 # run (`-Case ...`) therefore leaves the cases it did not run with no record -- which the reset reads
 # as "not this run's package", never as an older starting point. The baselines under `tests\` and the
 # transcript are not touched.
+#
+# Those records are also the earlier run's recovery: the reset uninstalls exactly what they name. They
+# are rotated only by a run that will actually start, so a machine that still carries DbClone state is
+# refused here, before a single record is removed, and keeps the records that describe it. `-Force`
+# accepts such a machine; the run it accepts writes its own records, and keeping the stale ones would
+# drag the reset's cleanup cutoff backwards.
+$leftover = @(Get-GuardFindings)
+if ($leftover.Count -gt 0 -and -not $Force) {
+    Write-Host "The machine is not disposable: $($leftover -join '; '). The records of the previous run are kept for Reset-AfterRun.ps1. Use -Force only on a runner that may be destroyed." -ForegroundColor Red
+    Exit-Run 1
+}
+
 if (Test-Path -LiteralPath $OutDir -PathType Container) {
     foreach ($row in $script:Cases) {
         $stale = Join-Path $OutDir "$($row.Id).json"

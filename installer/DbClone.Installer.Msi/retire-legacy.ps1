@@ -174,7 +174,14 @@ try {
     # Bounded: a child that never gets the mutex gives up instead of outliving its purpose.
     $released = $mutex.WaitOne(300000)
     Add-Part ('wait for Global\_MSIExecute released: ' + $released)
-    if (-not $released) { exit 9 }
+    if (-not $released) {
+        # Gave up for good: nothing is appended after this line, so without it the log stops on the
+        # wait itself -- which the reader cannot tell from a copy that is still waiting, and the part
+        # stays open instead of failing. Only the terminal errors, not the recoverable registry view
+        # notes, classify as `failed`.
+        Add-Part 'error: Global\_MSIExecute was not released within 300 s'
+        exit 9
+    }
 
     # The wait is the whole acquisition: the leftover's uninstaller takes this same mutex itself, so
     # holding it here would block that uninstaller for as long as it runs.
