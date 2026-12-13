@@ -466,7 +466,11 @@ function Reset-Machine([string]$Id) {
     # application ends it itself; this pass catches what that case missed, and two seconds is the grace a
     # `cmd start` needs before it is given up on.
     $sweep = Stop-RunStartedApplications $Id 2
-    if (-not $sweep.ended) {
+    if ($sweep.state -eq "unknown") {
+        Write-CaseFail $Id "reset" "the run's /relaunch named no executable, so an application it started cannot be recognised or ended"
+        $clean = $false
+    }
+    elseif (-not $sweep.ended) {
         Write-CaseFail $Id "reset" "an application the run started is still running, so the uninstalls below may be refused"
         $clean = $false
     }
@@ -888,9 +892,13 @@ function Invoke-M7 {
 # refuses an answer is one more way to lose the process the run must end.
 $script:LaunchIds = @()
 $script:LaunchTargets = New-Object System.Collections.ArrayList
+$script:LaunchAttempted = $false
 
-# The ids that exist when the relaunch is attempted: whatever is running now is not this launch's.
+# The ids that exist when the relaunch is attempted: whatever is running now is not this launch's. It is
+# also the record that the attempt was made -- a sweep that finds no target after this line cannot say
+# which application would have been the run's, and must not answer as if nothing were left behind.
 function Save-LaunchBaseline {
+    $script:LaunchAttempted = $true
     $script:LaunchIds = @(Get-Process -Name "DbClone" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.Id })
 }
 
@@ -966,9 +974,23 @@ function Save-RunApplicationEvidence([string]$Id) {
 # How many applications the sweep found and whether they are gone. A found process is ended on the next
 # poll (250 ms), not after the wait; `WaitSeconds` is only how long an application is allowed to take to
 # appear. Zero is the "has one appeared by now" question a reset asks; a case that starts one gives it the
-# time to wait.
+# time to wait. A sweep with no target answers at once -- nothing can appear for it to match -- and says
+# `unknown` when this run attempted a relaunch whose channel named no executable.
 function Stop-RunStartedApplications([string]$Id, [int]$WaitSeconds = 30) {
     $label = if ($Id) { Get-CaseName $Id } else { "the run" }
+
+    # No target, no question to ask: nothing can appear for a sweep that has no executable to match. When
+    # this run attempted `/relaunch`, that empty list is ownership it could not establish, and "nothing to
+    # end" would report the one residue an operator must never have to clear as cleaned. Waiting cannot
+    # change it either, so the wait below is only owed to a sweep that has something to look for.
+    if (@($script:LaunchTargets).Count -eq 0) {
+        if ($script:LaunchAttempted) {
+            Write-Step "${label}: the relaunch channel named no executable, so no application can be recognised as this run's"
+            return [ordered]@{ found = 0; ended = $false; state = "unknown" }
+        }
+        return [ordered]@{ found = 0; ended = $true; state = "none" }
+    }
+
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     $targets = @(Get-RunStartedApplication)
     while ($targets.Count -eq 0 -and (Get-Date) -lt $deadline) {
@@ -977,7 +999,7 @@ function Stop-RunStartedApplications([string]$Id, [int]$WaitSeconds = 30) {
     }
 
     if ($targets.Count -eq 0) {
-        return [ordered]@{ found = 0; ended = $true }
+        return [ordered]@{ found = 0; ended = $true; state = "none" }
     }
 
     foreach ($target in $targets) {
@@ -993,11 +1015,11 @@ function Stop-RunStartedApplications([string]$Id, [int]$WaitSeconds = 30) {
         $left = @(Get-RunStartedApplication | Where-Object { $ids -contains $_.processId })
         if ($left.Count -eq 0) {
             Write-Step "${label}: the application it started is gone"
-            return [ordered]@{ found = $targets.Count; ended = $true }
+            return [ordered]@{ found = $targets.Count; ended = $true; state = "ended" }
         }
         if ((Get-Date) -ge $deadline) {
             Write-Step "${label}: pid $(($left | ForEach-Object { $_.processId }) -join ', ') is still running after a forced stop"
-            return [ordered]@{ found = $targets.Count; ended = $false }
+            return [ordered]@{ found = $targets.Count; ended = $false; state = "running" }
         }
         Start-Sleep -Milliseconds 250
     }
@@ -1054,14 +1076,9 @@ function Invoke-M8 {
         Write-CaseFail $id "install" "$(Split-Path -Leaf $BuiltSetup) returned $code"
         return "failed"
     }
-    $state = Get-State @($script:ProductRoot, $script:TransitionFolder)
-    Add-InstalledBundle $state
 
-    $visible = @(Get-VisibleRows $state)
-    $payloads = @($state.payload | Where-Object { $_.exists })
-    $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
-    $marker = Get-MarkerValue $state "InstallPath"
-
+    # The record and the executable it names are read before anything else can throw: the sweep below must
+    # know what to end even when the state reading does not answer.
     $relaunchNow = Get-RelaunchPart
     # The record itself must be this update's, not merely the file bigger: the parsed `relaunch:` line has
     # to lie beyond the lines the reading before the update saw (W44). Growth alone proves only that
@@ -1069,6 +1086,14 @@ function Invoke-M8 {
     $relaunchFresh = ($relaunchNow.recordLine -gt $reading.lineCount)
     $relaunch = if ($relaunchFresh) { ([string]$relaunchNow.folder).TrimEnd("\") } else { "" }
     if ($relaunchFresh) { Add-LaunchTarget ([string]$relaunchNow.exe) }
+
+    $state = Get-State @($script:ProductRoot, $script:TransitionFolder)
+    Add-InstalledBundle $state
+
+    $visible = @(Get-VisibleRows $state)
+    $payloads = @($state.payload | Where-Object { $_.exists })
+    $defaultEntry = Get-PayloadEntry $state $script:ProductRoot
+    $marker = Get-MarkerValue $state "InstallPath"
 
     Assert-Observed "upgradeCode" (Get-PackageState -MsiPath $BuiltMsi).upgradeCode $null
     $transitionEntry = Get-PayloadEntry $state $script:TransitionFolder
@@ -1099,6 +1124,10 @@ function Invoke-M8 {
 
     if (-not $relaunchFresh) {
         Write-CaseFail $id "relaunch" "the update wrote no line to the bootstrapper's relaunch channel: its folder and exists= reading would be an earlier run's"
+        return "failed"
+    }
+    if ($sweep.state -eq "unknown") {
+        Write-CaseFail $id "relaunch" "the update's relaunch record named no executable, so an application it started cannot be recognised or ended"
         return "failed"
     }
     if ($sweep.found -eq 0 -and $relaunchNow.exists -eq "True") {
@@ -1510,14 +1539,17 @@ foreach ($id in $selected) {
 # so the matrix ends its own before it reports -- and records that answer in `run.json`, because the console
 # line is gone when the window closes.
 $finalSweep = Stop-RunStartedApplications "" 10
-$cleanup = [ordered]@{ found = $finalSweep.found; ended = $finalSweep.ended }
+$cleanup = [ordered]@{ found = $finalSweep.found; ended = $finalSweep.ended; state = $finalSweep.state }
 Write-RunSummary @($selected) @($failed) $cleanup
 
 Write-Host "`nInstaller state matrix finished: $($selected.Count) case(s), $($failed.Count) failed." -ForegroundColor Cyan
 if ($failed.Count -gt 0) {
     Write-Host "  failed: $(($failed | ForEach-Object { Get-CaseName $_ }) -join ' | ')" -ForegroundColor Red
 }
-if (-not $finalSweep.ended) {
+if ($finalSweep.state -eq "unknown") {
+    Write-Host "  cleanup: the run attempted /relaunch and its channel named no executable, so a window it started cannot be recognised -- recorded in run.json; the exit code is unchanged (D9)" -ForegroundColor Red
+}
+elseif (-not $finalSweep.ended) {
     Write-Host "  cleanup: an application this run started is still running after a forced stop -- recorded in run.json; the exit code is unchanged (D9)" -ForegroundColor Red
 }
 if ($enforcedFailure) { Exit-Run 1 }

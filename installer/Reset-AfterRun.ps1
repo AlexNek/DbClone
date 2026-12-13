@@ -295,7 +295,9 @@ foreach ($code in $codes.Keys) {
 }
 
 # What no install owns is taken back whether or not a registration remains: the relaunch channel is
-# the bootstrapper's own, and the retire log belongs to the action that wrote it.
+# the bootstrapper's own. `%ProgramData%\DbClone` is different -- the package installs its icon there and
+# registers it as the entry's own, so while a registration remains that file is an installation's, not the
+# run's: only the retire log this run's update wrote goes, and the tree leaves with the registration.
 Write-Host "`n--- what no install owns" -ForegroundColor Cyan
 $null = Remove-Log $script:RelaunchLog "the bootstrapper's relaunch channel"
 
@@ -304,8 +306,11 @@ $retireWritten = $false
 if ($runStart -and (Test-Path -LiteralPath $script:LegacyRetireLog -PathType Leaf)) {
     $retireWritten = (Get-Item -LiteralPath $script:LegacyRetireLog).LastWriteTimeUtc -ge $runStart
 }
-if ($registrations.Count -eq 0 -or $retireWritten) {
+if ($registrations.Count -eq 0) {
     $null = Remove-Tree $script:ProgramDataTree "the installer's own record, owned by no MSI"
+}
+elseif ($retireWritten) {
+    $null = Remove-Log $script:LegacyRetireLog "the retire log this run's update wrote, beside a registration that owns $($script:ProgramDataTree)"
 }
 else {
     Write-Kept "$($script:ProgramDataTree) -- older than this run, and an install still owns it"
