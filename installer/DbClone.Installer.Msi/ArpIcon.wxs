@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <!-- The icon the Apps & features entry draws (Bug 05).
+       The value is authored here because Windows Installer was measured not to
+       write it: two live installs on 2026-12-11 (one with the executable-sourced
+       `AppIcon` row, one with a dedicated .ico row named by ARPPRODUCTICON) each
+       left the product's Uninstall key without a `DisplayIcon` value, and
+       Microsoft's list of the values the installer writes to that key does not
+       include it. What remains is the documented shape of the value itself: the
+       path of an icon the package owns, with the icon index.
+       The file is installed under Common App Data rather than in INSTALLFOLDER,
+       so the entry keeps its icon when the payload is replaced, and the path the
+       value names is one this package created and removes.
+       The key is the product's own Uninstall key, which Windows Installer has not
+       created yet when this component's values are written (PublishProduct runs
+       later in the sequence), so the key is forced into existence; the values the
+       installer writes into it are added afterwards and are not displaced. -->
+  <Fragment>
+    <ComponentGroup Id="ArpIcon">
+      <Component Id="ArpIconFile"
+                 Directory="DbCloneDataFolder"
+                 Guid="{7C3D9A54-2E6B-4B18-9A0F-5D1E8B47C2A3}">
+        <File Id="ArpIconImage"
+              Source="..\DbClone.Installer.UI\Assets\app.ico"
+              Name="app.ico" />
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     ForceCreateOnInstall="yes">
+          <RegistryValue Type="string"
+                         Name="DisplayIcon"
+                         Value="[DbCloneDataFolder]app.ico,0" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>
