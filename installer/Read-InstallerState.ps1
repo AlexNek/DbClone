@@ -397,33 +397,37 @@ function Get-MarkerRows {
 }
 
 # The bootstrapper appends one line per event to `%TEMP%\dbclone-relaunch.log`; a run without
-# `/relaunch` writes no `relaunch:` line at all, leaving both fields empty. `lineCount` exists for the
-# reason the retire part carries one: the file is append-only and outlives the product, so a run may only
-# trust a line appended after the reading it took before the install (`W44`).
+# `/relaunch` writes no `relaunch:` line at all, leaving the fields empty. `lineCount` and `recordLine`
+# exist for the reason the retire part carries a count: the file is append-only and outlives the product,
+# so a run may only trust the record itself being appended after the reading it took before the install
+# (`W44`) -- a bigger file proves only that something was written. `exe` is the executable the launch
+# started, which is how a sweep recognises the process after an update moved the application.
 function Get-RelaunchPart {
     $path = Join-Path $env:TEMP "dbclone-relaunch.log"
     $present = Test-Path -LiteralPath $path -PathType Leaf
     $folder = ""
+    $exe = ""
     $exists = ""
     $lines = @()
+    $recordLine = 0
 
     if ($present) {
         $lines = @(Get-Content -LiteralPath $path -ErrorAction SilentlyContinue)
-        $line = $lines |
-            Where-Object { $_ -match "^[^\s]+\s+relaunch: " } |
-            Select-Object -Last 1
-        if ($line) {
+        for ($index = $lines.Count; $index -ge 1; $index--) {
+            if ([string]$lines[$index - 1] -notmatch "^[^\s]+\s+relaunch: ") { continue }
             # The values are logged raw between quotes and a folder may itself carry one (`C:\DbClone'O`),
             # so each field ends at the quote the next field name follows, not at the first quote seen.
-            $match = [regex]::Match($line, "folder='(?<folder>.*?)'\s+exe='(?<exe>.*?)'\s+exists=(?<exists>\w+)")
-            if ($match.Success) {
-                $folder = $match.Groups["folder"].Value
-                $exists = $match.Groups["exists"].Value
-            }
+            $match = [regex]::Match([string]$lines[$index - 1], "folder='(?<folder>.*?)'\s+exe='(?<exe>.*?)'\s+exists=(?<exists>\w+)")
+            if (-not $match.Success) { continue }
+            $folder = $match.Groups["folder"].Value
+            $exe = $match.Groups["exe"].Value
+            $exists = $match.Groups["exists"].Value
+            $recordLine = $index
+            break
         }
     }
 
-    return [ordered]@{ present = $present; folder = $folder; exists = $exists; lineCount = $lines.Count }
+    return [ordered]@{ present = $present; folder = $folder; exe = $exe; exists = $exists; lineCount = $lines.Count; recordLine = $recordLine }
 }
 
 # The helper appends `started for <name>`, the mutex wait's result and `bundle: <command>`, then
